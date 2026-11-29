@@ -535,8 +535,8 @@ spec:
 
 // sharingRefused waits for IP name's Shared condition: "" once it is shared with its holder's
 // Linode; Linode's refusal when the account can't share it (a reserved IPv4 must be assigned to a
-// Linode before it can be shared, and a Linode with its one public IPv4 can't take another without
-// a limit raised by Linode support). Then the test records the failure and goes on without the
+// Linode before it can be shared, and every IPv4 a Linode holds or shares counts against its IPv4
+// limit, which only Linode support raises). Then the test records the failure and goes on without the
 // parts that need the address to answer.
 func sharingRefused(t *testing.T, sh func(string, string, ...string) (string, error), kvo, name string, eventually func(string, time.Duration, func() (bool, string))) string {
 	t.Helper()

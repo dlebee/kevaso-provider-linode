@@ -140,8 +140,10 @@ func (p *Provider) assignIfUnassigned(ctx context.Context, ip *linodego.Instance
 		Assignments: []linodego.LinodeIPAssignment{{Address: ip.Address, LinodeID: id}}}); err != nil {
 		if overLimit(err) {
 			// The message ends with the fix: the sentinel's text is trimmed off over gRPC.
-			return 0, fmt.Errorf("%s (Linode %d) can't take %s, which it shares from: Linode allows one public IPv4 per Linode "+
-				"until its support raises the limit. Ask Linode support to allow more IPv4 addresses per Linode on this account: %w",
+			return 0, fmt.Errorf("%s (Linode %d) can't take %s, which it shares from: Linode counts every IPv4 a Linode holds or "+
+				"shares against that Linode's IPv4 limit, and each Provider IP is shared with every Linode in its region, "+
+				"so the limit must be at least 1 plus the region's Provider IPs. "+
+				"Ask Linode support to allow more IPv4 addresses per Linode on this account: %w",
 				backend.Name, id, ip.Address, kplugin.ErrConflict)
 		}
 		return 0, apiErr(fmt.Sprintf("assign %s to Linode %d", ip.Address, id), err)
