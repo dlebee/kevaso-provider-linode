@@ -180,8 +180,21 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == "GET" && len(parts) == 2:
 			reply(v)
+			if v["status"] == "resizing" { // Linode finishes a resize a while later: by the next look
+				v["status"] = "active"
+			}
 		case r.Method == "DELETE":
 			delete(f.volumes, num(1))
+			reply(map[string]any{})
+		case len(parts) == 3 && parts[2] == "resize":
+			size := int(body["size"].(float64))
+			if size <= int(toFloat(v["size"])) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(400)
+				reply(map[string]any{"errors": []map[string]any{{"field": "size", "reason": "Volumes can only be resized up"}}})
+				return
+			}
+			v["size"], v["status"] = size, "resizing"
 			reply(map[string]any{})
 		case len(parts) == 3 && parts[2] == "attach":
 			if v["linode_id"] != nil {
@@ -309,4 +322,15 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(404)
 		reply(map[string]any{"errors": []map[string]any{{"reason": "fake: no " + r.Method + " " + p}}})
 	}
+}
+
+// toFloat is a JSON number as the fake keeps it (float64 from a request, int when it set it).
+func toFloat(x any) float64 {
+	switch n := x.(type) {
+	case float64:
+		return n
+	case int:
+		return float64(n)
+	}
+	return 0
 }
