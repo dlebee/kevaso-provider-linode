@@ -8,7 +8,8 @@ import (
 
 	"github.com/linode/linodego"
 
-	"kevaso.com/core/sdk/kplugin"
+	"kevaso.com/core/sdk/driver"
+	"kevaso.com/core/sdk/kdi"
 )
 
 // OwnerPrefix names the TXT record next to each record set saying who owns it (like external-dns'
@@ -81,12 +82,12 @@ func (rs recordSet) ownedBy(owner string) (bool, string) {
 	return o == owner, o
 }
 
-// EnsureRecord implements kplugin.DNS: name/type gets exactly r.Values.
-func (p *Provider) EnsureRecord(ctx context.Context, r kplugin.Record) error {
+// EnsureRecord implements kdi.DNS: name/type gets exactly r.Values.
+func (p *Provider) EnsureRecord(ctx context.Context, r kdi.Record) error {
 	ctx, cancel := p.bound(ctx)
 	defer cancel()
 	if r.Provider != DNSName && r.Provider != "" {
-		return fmt.Errorf("DNS provider %s: %w", r.Provider, kplugin.ErrUnsupported)
+		return fmt.Errorf("DNS provider %s: %w", r.Provider, driver.ErrUnsupported)
 	}
 	if r.Owner == "" {
 		return fmt.Errorf("record %s: no owner", r.Name)
@@ -102,9 +103,9 @@ func (p *Provider) EnsureRecord(ctx context.Context, r kplugin.Record) error {
 	mine, who := rs.ownedBy(r.Owner)
 	switch {
 	case rs.owner != nil && !mine:
-		return fmt.Errorf("%s %s belongs to %q: %w", r.Name, r.Type, who, kplugin.ErrConflict)
+		return fmt.Errorf("%s %s belongs to %q: %w", r.Name, r.Type, who, driver.ErrConflict)
 	case rs.owner == nil && len(rs.byType[r.Type]) > 0:
-		return fmt.Errorf("%s already has %s records not made by Kevaso: %w", r.Name, r.Type, kplugin.ErrConflict)
+		return fmt.Errorf("%s already has %s records not made by Kevaso: %w", r.Name, r.Type, driver.ErrConflict)
 	case rs.owner == nil:
 		if _, err := p.API.CreateDomainRecord(ctx, d.ID, linodego.DomainRecordCreateOptions{Type: linodego.RecordTypeTXT,
 			Name: ownerName(rel), Target: r.Owner, TTLSec: 300}); err != nil {
@@ -152,9 +153,9 @@ func (p *Provider) EnsureRecord(ctx context.Context, r kplugin.Record) error {
 	return nil
 }
 
-// DeleteRecord implements kplugin.DNS: removes name/type, and the owner record once nothing of the
+// DeleteRecord implements kdi.DNS: removes name/type, and the owner record once nothing of the
 // owner's is left there.
-func (p *Provider) DeleteRecord(ctx context.Context, r kplugin.Record) error {
+func (p *Provider) DeleteRecord(ctx context.Context, r kdi.Record) error {
 	ctx, cancel := p.bound(ctx)
 	defer cancel()
 	d, rel, err := p.zone(ctx, r.Name)
@@ -167,10 +168,10 @@ func (p *Provider) DeleteRecord(ctx context.Context, r kplugin.Record) error {
 	}
 	mine, who := rs.ownedBy(r.Owner)
 	if rs.owner == nil {
-		return kplugin.ErrNotFound
+		return driver.ErrNotFound
 	}
 	if !mine {
-		return fmt.Errorf("%s belongs to %q: %w", r.Name, who, kplugin.ErrConflict)
+		return fmt.Errorf("%s belongs to %q: %w", r.Name, who, driver.ErrConflict)
 	}
 	gone := len(rs.byType[r.Type]) == 0
 	for _, x := range rs.byType[r.Type] {
@@ -190,7 +191,7 @@ func (p *Provider) DeleteRecord(ctx context.Context, r kplugin.Record) error {
 		}
 	}
 	if gone {
-		return kplugin.ErrNotFound
+		return driver.ErrNotFound
 	}
 	return nil
 }

@@ -27,7 +27,7 @@ import (
 
 // Bed is the Linode account, for the test's own machines: every resource it makes carries tag
 // (a family prefix, kvt-wk- or kvt-ha-, plus a run id) as a tag and at the start of its label, and
-// the sweep deletes only what has both (runOwns). The plugin labels and tags its volumes and
+// the sweep deletes only what has both (runOwns). The provider labels and tags its volumes and
 // NodeBalancers the same way (labelPrefix, tags). A run that died is swept by family:
 // KEVASO_E2E_SWEEP=kvt-wk- go test -tags e2e -run TestSweep (familyOwns).
 type Bed struct {
@@ -93,7 +93,7 @@ func NewBed(t *testing.T, tokenFile, prefix string) *Bed {
 	c := linodego.NewClient(&http.Client{Timeout: 60 * time.Second})
 	c.SetToken(strings.TrimSpace(string(b)))
 	c.SetRetries()
-	run := make([]byte, 3) // labels are 32 characters at most: room for the plugin's
+	run := make([]byte, 3) // labels are 32 characters at most: room for the provider's
 
 	_, _ = rand.Read(run)
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)

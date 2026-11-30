@@ -1,17 +1,17 @@
 // Package linode is Kevaso's Linode provider (design §12): the controller side, which holds the
-// Linode API token and serves, over the plugin protocol (kevaso.com/core/sdk/kplugin):
+// Linode API token and serves these drivers (kevaso.com/core/sdk/provider runs them):
 //
-//   - hosts: which cluster hosts are Linodes (by address), their region and private address;
-//   - networking v2 (Info.Networking): LoadBalancer services on NodeBalancers (class
+//   - KHI: which cluster hosts are Linodes (by address), their region and private address;
+//   - KLBI and KAI's addresses, networking v2 (LoadBalancerInfo's Networking): LoadBalancer services on NodeBalancers (class
 //     linode-nodebalancer: one per service, or shared by name), each port to its service's hosts
 //     on a node port over the region's private network; Provider IPs as reserved IPv4s (class
 //     linode-shared-ip), shared with every Linode in their region and announced over BGP by
 //     whichever host has the silo (research E031), so they follow the silo in its region;
-//   - storage class linode-block: Block Storage volumes, attached to the silo's host; a detach can
+//   - KSI, storage driver linode-block: Block Storage volumes, attached to the silo's host; a detach can
 //     hang, so it's started, polled for a while, and asked again later (E032);
-//   - DNS provider linode: records in Linode DNS Manager, for Ingress host names and DNS-01.
+//   - KDI, DNS provider linode: records in Linode DNS Manager, for Ingress host names and DNS-01.
 //
-// Everything it creates is tagged (kevaso, plus the tags in its config), so it can be found.
+// Everything it creates is tagged (kevaso, plus the tags in its Provider's spec.config), so it can be found.
 package linode
 
 import (
@@ -28,7 +28,12 @@ import (
 
 	"github.com/linode/linodego"
 
-	"kevaso.com/core/sdk/kplugin"
+	"kevaso.com/core/sdk/driver"
+	"kevaso.com/core/sdk/kai"
+	"kevaso.com/core/sdk/kdi"
+	"kevaso.com/core/sdk/khi"
+	"kevaso.com/core/sdk/klbi"
+	"kevaso.com/core/sdk/ksi"
 )
 
 // Version of this provider.
@@ -61,7 +66,7 @@ type Provider struct {
 	// LabelPrefix replaces "kvo-" at the start of the labels it gives (Config.LabelPrefix).
 	LabelPrefix string
 	// AttachWait and DetachWait are how long one call waits for an attach or detach to finish
-	// before answering kplugin.ErrInProgress (default 20s each). DetachRetry is how long after
+	// before answering driver.ErrInProgress (default 20s each). DetachRetry is how long after
 	// asking for a detach it's asked again (one detach hung for over 5 minutes in E032; a second
 	// request went through in 20 s). Poll is how often it looks meanwhile.
 	AttachWait, DetachWait, DetachRetry, Poll time.Duration
@@ -72,7 +77,7 @@ type Provider struct {
 	mu        sync.Mutex
 	detaching map[int]time.Time // volume → when its detach was last asked for
 	// reservedFor: the addresses reserved for each IP (by its UID), so asking again is idempotent.
-	reservedFor map[string]kplugin.AddressStatus
+	reservedFor map[string]kai.AddressStatus
 	// listMu guards instances (one listing at a time; nothing else waits behind it).
 	listMu    sync.Mutex
 	instances []linodego.Instance
@@ -153,26 +158,31 @@ func (p *Provider) dur(d, def time.Duration) time.Duration {
 	return def
 }
 
-// Info implements kplugin.Plugin. The classes are how core names what it asks for on the wire;
-// Networking is what services and IPs may use.
-func (p *Provider) Info(context.Context) (kplugin.Info, error) {
-	return kplugin.Info{Name: "linode", Version: Version, Protocol: kplugin.Protocol, Hosts: true,
-		LoadBalancers: []kplugin.Class{
+// LoadBalancerInfo implements klbi.LoadBalancers. The classes are how core names what it asks for
+// on the wire; Networking is what services and IPs may use.
+func (p *Provider) LoadBalancerInfo(context.Context) (klbi.Info, error) {
+	return klbi.Info{
+		Classes: []klbi.Class{
 			// A service's NodeBalancer: its own address, on no host, so nothing sends from it.
 			{Name: ClassNodeBalancer, Description: "a Linode NodeBalancer per service (or shared by name), to the silo's host over the private network", OwnHostsOnly: true, NodePorts: true,
-				Follows: kplugin.FollowsRegion},
+				Follows: klbi.FollowsRegion},
 			// A Provider IP: a reserved IPv4, shared between the region's Linodes and announced by
 			// the silo's host: it follows the silo in its region, and the silo can send from it.
 			{Name: ClassSharedIP, Description: "a reserved IPv4, shared between the region's Linodes, announced over BGP by the silo's host", OwnHostsOnly: true, Announce: true,
-				Reserve: true, SendsFrom: true, Exclusive: true, Follows: kplugin.FollowsRegion},
+				Reserve: true, SendsFrom: true, Follows: klbi.FollowsRegion},
 		},
-		// Regional: a volume detaches and attaches to any Linode in its region, so a silo on it
-		// can move within the region (design §0.3).
-		Storage: []kplugin.Class{{Name: ClassBlock, Description: "Linode Block Storage, attached to the silo's host", OwnHostsOnly: true,
-			Topology: kplugin.TopologyRegion}},
-		DNS:        []string{DNSName},
 		Networking: Networking()}, nil
 }
+
+// StorageClasses implements ksi.Controller. Regional: a volume detaches and attaches to any Linode
+// in its region, so a silo on it can move within the region (design §0.3).
+func (p *Provider) StorageClasses(context.Context) ([]ksi.Class, error) {
+	return []ksi.Class{{Name: ClassBlock, Description: "Linode Block Storage, attached to the silo's host", OwnHostsOnly: true,
+		Topology: ksi.TopologyRegion}}, nil
+}
+
+// DNSProviders implements kdi.DNS.
+func (p *Provider) DNSProviders(context.Context) ([]string, error) { return []string{DNSName}, nil }
 
 // instancesNow lists the account's Linodes (cached for 30 s: describing many hosts is one call).
 func (p *Provider) instancesNow(ctx context.Context) ([]linodego.Instance, error) {
@@ -191,16 +201,16 @@ func (p *Provider) instancesNow(ctx context.Context) ([]linodego.Instance, error
 
 var privateNet = netip.MustParsePrefix("192.168.128.0/17") // Linode private IPv4s
 
-// DescribeHosts implements kplugin.HostDescriber: a host is a Linode when one of its IPv4s is the
+// DescribeHosts implements khi.Hosts: a host is a Linode when one of its IPv4s is the
 // host's external or internal IP.
-func (p *Provider) DescribeHosts(ctx context.Context, hosts []kplugin.Host) ([]kplugin.HostInfo, error) {
+func (p *Provider) DescribeHosts(ctx context.Context, hosts []khi.Host) ([]khi.HostInfo, error) {
 	ctx, cancel := p.bound(ctx)
 	defer cancel()
 	is, err := p.instancesNow(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var out []kplugin.HostInfo
+	var out []khi.HostInfo
 	for _, h := range hosts {
 		var want []netip.Addr
 		for _, s := range []string{h.ExternalIP, h.InternalIP} {
@@ -223,14 +233,14 @@ func (p *Provider) DescribeHosts(ctx context.Context, hosts []kplugin.Host) ([]k
 				}
 			}
 			if match {
-				out = append(out, kplugin.HostInfo{Name: h.Name, ID: strconv.Itoa(in.ID), Region: in.Region, PrivateAddress: private})
+				out = append(out, khi.HostInfo{Name: h.Name, ID: strconv.Itoa(in.ID), Region: in.Region, PrivateAddress: private})
 			}
 		}
 	}
 	return out, nil
 }
 
-func linodeID(h kplugin.HostInfo) (int, error) {
+func linodeID(h khi.HostInfo) (int, error) {
 	id, err := strconv.Atoi(h.ID)
 	if err != nil {
 		return 0, fmt.Errorf("host %s: Linode ID %q: %w", h.Name, h.ID, err)
@@ -238,14 +248,14 @@ func linodeID(h kplugin.HostInfo) (int, error) {
 	return id, nil
 }
 
-// apiErr says what failed, and maps a 404 to kplugin.ErrNotFound.
+// apiErr says what failed, and maps a 404 to driver.ErrNotFound.
 func apiErr(what string, err error) error {
 	if err == nil {
 		return nil
 	}
 	var le *linodego.Error
 	if errors.As(err, &le) && le.Code == http.StatusNotFound {
-		return fmt.Errorf("%s: %w", what, kplugin.ErrNotFound)
+		return fmt.Errorf("%s: %w", what, driver.ErrNotFound)
 	}
 	// linodego reports a deadline as its own error, with the text only.
 	if errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), context.DeadlineExceeded.Error()) {
@@ -269,9 +279,9 @@ func filter(kv map[string]any) *linodego.ListOptions {
 }
 
 var (
-	_ kplugin.Plugin        = (*Provider)(nil)
-	_ kplugin.HostDescriber = (*Provider)(nil)
-	_ kplugin.LoadBalancers = (*Provider)(nil)
-	_ kplugin.Volumes       = (*Provider)(nil)
-	_ kplugin.DNS           = (*Provider)(nil)
+	_ khi.Hosts          = (*Provider)(nil)
+	_ klbi.LoadBalancers = (*Provider)(nil)
+	_ kai.Addresses      = (*Provider)(nil)
+	_ ksi.Controller     = (*Provider)(nil)
+	_ kdi.DNS            = (*Provider)(nil)
 )

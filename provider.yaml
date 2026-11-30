@@ -1,0 +1,35 @@
+# Kevaso's Linode provider: apply it (kvo apply -f provider.yaml) after making its secret:
+#
+#   kvo create secret linode -n kevaso-system --from-file token=FILE
+#
+# make provider BASE_URL=https://… writes bin/provider.yaml with the real sha256s of make build's
+# binaries, served under BASE_URL.
+apiVersion: kevaso/v1
+kind: Provider
+metadata:
+  name: linode
+spec:
+  version: 0.1.0
+  drivers: [khi, klbi, kai, ksi, kdi]
+  # The Linode API token: only the controller side gets it (systemd credential token).
+  secretRef:
+    name: linode
+  # Where its Block Storage volumes appear: Linode's by-id name (the API's filesystem_path).
+  devicePrefixes: [/dev/disk/by-id/scsi-0Linode_Volume_]
+  config:
+    # tags: team-a,prod       # on everything it creates, besides kevaso
+    # labelPrefix: kvo-       # replaces kvo- in its volumes' and NodeBalancers' labels
+    region: ca-central        # your workers' Linode region, for the BGP route servers (or dcid)
+  # KAI's announcer on every worker: BGP to Linode's route servers, outgoing connections only. It
+  # needs nothing beyond the default (no token, no capability: it changes nothing on the host).
+  nodeSide:
+    sources:
+    - {os: linux, arch: amd64, url: "BASE_URL/kevaso-provider-linode-linux-amd64", sha256: "SHA256_AMD64"}
+    - {os: linux, arch: arm64, url: "BASE_URL/kevaso-provider-linode-linux-arm64", sha256: "SHA256_ARM64"}
+  # KHI, KLBI, KAI's addresses, KSI and KDI on one worker: only HTTPS to the Linode API, which the
+  # default unit allows; nothing else beyond the default.
+  controllerSide:
+    placement: {on: workers}
+    sources:
+    - {os: linux, arch: amd64, url: "BASE_URL/kevaso-provider-linode-linux-amd64", sha256: "SHA256_AMD64"}
+    - {os: linux, arch: arm64, url: "BASE_URL/kevaso-provider-linode-linux-arm64", sha256: "SHA256_ARM64"}

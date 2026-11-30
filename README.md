@@ -1,11 +1,12 @@
 # kevaso-provider-linode
 
-The [Kevaso](https://github.com/dlebee/kevaso) provider for Linode (Akamai Cloud). One program, two sides:
+The [Kevaso](https://github.com/dlebee/kevaso) provider for Linode (Akamai Cloud). One binary, the
+two sides of one `Provider` ([provider.yaml](provider.yaml)), which kevasod runs as hardened systemd units:
 
-| Side | Runs on | Does | Holds |
-|---|---|---|---|
-| controller (`serve`) | the control plane | calls the Linode API for kevasod, over [the plugin protocol](https://github.com/dlebee/kevaso/blob/main/docs/adr/0003-provider-plugins.md) | the API token |
-| node (`node`) | Linode workers | announces shared IPs over BGP | nothing |
+| Side | Runs on | Drivers | Does | Holds |
+|---|---|---|---|---|
+| controller | one worker (`placement: {on: workers}`) | KHI, KLBI, KAI (addresses), KSI, KDI | calls the Linode API for kevasod | the API token (the Provider's secret, key `token`) |
+| node | every worker | KAI (announcer) | announces shared IPs over BGP when kevasod puts one on the host's loopback, withdraws it when it takes it off | nothing |
 
 What it serves:
 
@@ -17,7 +18,7 @@ What it serves:
 | Storage | `linode-block` | Block Storage, created in the host's region, attached to it, formatted once and mounted for a container silo |
 | DNS | `linode` | Linode DNS records for an IngressClass's host names, and for ACME DNS-01 |
 
-An address reserved for an `IP` is remembered by the plugin until core records it; a plugin that
+An address reserved for an `IP` is remembered by the controller side until core records it; one that
 crashes in between leaves an unused reserved IPv4 in the account (Linode's reserved IPs carry no
 label to find it by): the account's reserved IPs (Cloud Manager, or `GET /v4/networking/reserved/ips`) show them.
 
@@ -26,8 +27,8 @@ and sharing set up outside Kevaso, are never touched.
 
 ### Annotations
 
-Declared to core, which refuses a misspelled one or a bad value at apply. Under the name the
-plugin is installed as (`linode-work.kevaso.com/…` for a second account); on a LoadBalancer
+Declared to core, which refuses a misspelled one or a bad value at apply. Under the name of the
+Provider (`linode-work.kevaso.com/…` for a second account); on a LoadBalancer
 service:
 
 | Annotation | Values | Default |
@@ -62,15 +63,36 @@ On a Linode's public interface the public IPv4 is on the interface itself, so `h
 opens on it. The provider and its tests only use Linodes with that interface (public plus the
 optional private IPv4); a VPC interface whose public address is a 1:1 NAT hasn't been tried.
 
-Install with `kvoadm plugin install --manifest kevaso-plugin.json` on each side: the manifest says
-where its volumes' devices are (`/dev/disk/by-id/scsi-0Linode_Volume_…`), and kevasod refuses any
-other device it answers, or every one if it was installed without the manifest. The user guide is
+## Install
+
+Put the token in a Secret of `kevaso-system`, then apply the Provider (and a StorageClass for
+Block Storage, [examples/storageclass.yaml](examples/storageclass.yaml)):
+
+```bash
+kvo create secret linode -n kevaso-system --from-file token=FILE
+make provider BASE_URL=https://HOST/PATH   # bin/provider.yaml, with the binaries' sha256s; serve bin/ at BASE_URL
+kvo apply -f bin/provider.yaml
+kvo apply -f examples/storageclass.yaml
+```
+
+The Provider's `spec.devicePrefixes` says where its volumes' devices are
+(`/dev/disk/by-id/scsi-0Linode_Volume_…`): kevasod refuses any other device it answers.
+Its `spec.config` (strings) takes:
+
+| Key | Side | |
+|---|---|---|
+| `tags` | controller | comma-separated tags for everything it creates, besides `kevaso` |
+| `labelPrefix` | controller | replaces `kvo-` at the start of its volumes' and NodeBalancers' labels |
+| `region` | node | the workers' Linode region, which picks the BGP route servers |
+| `dcid` | node | the route servers' BGP data-center ID (instead of `region`) |
+
+An unknown key is refused. The user guide is
 [dlebee.github.io/kevaso-docs/providers/linode](https://dlebee.github.io/kevaso-docs/providers/linode/).
 
 ## Build
 
 ```bash
-make build
+make build      # bin/kevaso-provider-linode-linux-amd64 and -arm64
 ```
 
 ## Test

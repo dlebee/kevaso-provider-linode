@@ -14,7 +14,8 @@ import (
 
 	"github.com/linode/linodego"
 
-	"kevaso.com/core/sdk/kplugin"
+	"kevaso.com/core/sdk/driver"
+	"kevaso.com/core/sdk/klbi"
 )
 
 // NodeBalancers (networking v2): one per LoadBalancer service by default, like Kubernetes on
@@ -98,8 +99,8 @@ func (p *Provider) nbLock(label string) *sync.Mutex {
 	return p.nbLocks[label]
 }
 
-// EnsureLoadBalancer implements kplugin.LoadBalancers.
-func (p *Provider) EnsureLoadBalancer(ctx context.Context, lb kplugin.LoadBalancer) (kplugin.LoadBalancerStatus, error) {
+// EnsureLoadBalancer implements klbi.LoadBalancers.
+func (p *Provider) EnsureLoadBalancer(ctx context.Context, lb klbi.LoadBalancer) (klbi.LoadBalancerStatus, error) {
 	ctx, cancel := p.bound(ctx)
 	defer cancel()
 	switch lb.Class {
@@ -108,12 +109,12 @@ func (p *Provider) EnsureLoadBalancer(ctx context.Context, lb kplugin.LoadBalanc
 	case ClassSharedIP:
 		return p.ensureSharedIP(ctx, lb)
 	}
-	return kplugin.LoadBalancerStatus{}, fmt.Errorf("load-balancer class %s: %w", lb.Class, kplugin.ErrUnsupported)
+	return klbi.LoadBalancerStatus{}, fmt.Errorf("load-balancer class %s: %w", lb.Class, driver.ErrUnsupported)
 }
 
-// DeleteLoadBalancer implements kplugin.LoadBalancers: a service leaves its NodeBalancer (deleted
+// DeleteLoadBalancer implements klbi.LoadBalancers: a service leaves its NodeBalancer (deleted
 // if it was the last), or a Provider IP is no longer shared.
-func (p *Provider) DeleteLoadBalancer(ctx context.Context, ref kplugin.LoadBalancerRef) error {
+func (p *Provider) DeleteLoadBalancer(ctx context.Context, ref klbi.LoadBalancerRef) error {
 	ctx, cancel := p.bound(ctx)
 	defer cancel()
 	switch ref.Class {
@@ -123,13 +124,13 @@ func (p *Provider) DeleteLoadBalancer(ctx context.Context, ref kplugin.LoadBalan
 			return err
 		}
 		if left == 0 {
-			return kplugin.ErrNotFound
+			return driver.ErrNotFound
 		}
 		return nil
 	case ClassSharedIP:
 		return p.unshare(ctx, ref.Address)
 	}
-	return fmt.Errorf("load-balancer class %s: %w", ref.Class, kplugin.ErrUnsupported)
+	return fmt.Errorf("load-balancer class %s: %w", ref.Class, driver.ErrUnsupported)
 }
 
 func (p *Provider) findNodeBalancer(ctx context.Context, label string) (*linodego.NodeBalancer, error) {
@@ -159,8 +160,8 @@ type knobs struct {
 	attempts int
 }
 
-func (p *Provider) knobsOf(lb kplugin.LoadBalancer) (knobs, error) {
-	s, err := settings(kplugin.OnService, lb.Annotations)
+func (p *Provider) knobsOf(lb klbi.LoadBalancer) (knobs, error) {
+	s, err := settings(klbi.OnService, lb.Annotations)
 	if err != nil {
 		return knobs{}, err
 	}
@@ -201,7 +202,7 @@ func (p *Provider) knobsOf(lb kplugin.LoadBalancer) (knobs, error) {
 
 // regionOf is where the service's NodeBalancer goes: its backends' region; with none yet, the
 // existing NodeBalancer's, or the provider's hosts' if they are all in one.
-func regionOf(lb kplugin.LoadBalancer, nb *linodego.NodeBalancer) (string, error) {
+func regionOf(lb klbi.LoadBalancer, nb *linodego.NodeBalancer) (string, error) {
 	var region string
 	backends := slices.Clone(lb.Backends)
 	for _, port := range lb.Ports {
@@ -231,33 +232,33 @@ func regionOf(lb kplugin.LoadBalancer, nb *linodego.NodeBalancer) (string, error
 			return r, nil
 		}
 	}
-	return "", fmt.Errorf("service %s/%s: no ready silo yet to put its NodeBalancer in the silo's region: %w", lb.Namespace, lb.Name, kplugin.ErrInProgress)
+	return "", fmt.Errorf("service %s/%s: no ready silo yet to put its NodeBalancer in the silo's region: %w", lb.Namespace, lb.Name, driver.ErrInProgress)
 }
 
 // ensureNodeBalancer puts the service's ports on its NodeBalancer (its own, or the shared one its
 // annotation names), each port to its backends' node port over the region's private network.
-func (p *Provider) ensureNodeBalancer(ctx context.Context, lb kplugin.LoadBalancer) (kplugin.LoadBalancerStatus, error) {
+func (p *Provider) ensureNodeBalancer(ctx context.Context, lb klbi.LoadBalancer) (klbi.LoadBalancerStatus, error) {
 	if lb.ID == "" {
-		return kplugin.LoadBalancerStatus{}, fmt.Errorf("NodeBalancer for %s/%s: no ID", lb.Namespace, lb.Name)
+		return klbi.LoadBalancerStatus{}, fmt.Errorf("NodeBalancer for %s/%s: no ID", lb.Namespace, lb.Name)
 	}
 	k, err := p.knobsOf(lb)
 	if err != nil {
-		return kplugin.LoadBalancerStatus{}, err
+		return klbi.LoadBalancerStatus{}, err
 	}
 	seen := map[int]bool{}
 	for _, port := range lb.Ports {
 		if !strings.EqualFold(port.Protocol, "TCP") && port.Protocol != "" {
-			return kplugin.LoadBalancerStatus{}, fmt.Errorf("port %s of %s/%s: %s: NodeBalancers forward TCP here (UDP: a Provider IP, hostPort: { ip })", port.Name, lb.Namespace, lb.Name, port.Protocol)
+			return klbi.LoadBalancerStatus{}, fmt.Errorf("port %s of %s/%s: %s: NodeBalancers forward TCP here (UDP: a Provider IP, hostPort: { ip })", port.Name, lb.Namespace, lb.Name, port.Protocol)
 		}
 		if port.NodePort == 0 {
-			return kplugin.LoadBalancerStatus{}, fmt.Errorf("port %s has no node port yet: %w", port.Name, kplugin.ErrInProgress)
+			return klbi.LoadBalancerStatus{}, fmt.Errorf("port %s has no node port yet: %w", port.Name, driver.ErrInProgress)
 		}
 		if seen[port.Port] {
-			return kplugin.LoadBalancerStatus{}, fmt.Errorf("port %d twice in %s/%s", port.Port, lb.Namespace, lb.Name)
+			return klbi.LoadBalancerStatus{}, fmt.Errorf("port %d twice in %s/%s", port.Port, lb.Namespace, lb.Name)
 		}
 		seen[port.Port] = true
-		if _, err := settings(kplugin.OnService, port.Annotations); err != nil {
-			return kplugin.LoadBalancerStatus{}, err
+		if _, err := settings(klbi.OnService, port.Annotations); err != nil {
+			return klbi.LoadBalancerStatus{}, err
 		}
 	}
 	st, err := p.ensureOn(ctx, lb, k)
@@ -266,22 +267,22 @@ func (p *Provider) ensureNodeBalancer(ctx context.Context, lb kplugin.LoadBalanc
 	}
 	// Moved (its nodebalancer annotation changed): off the others.
 	if _, err := p.leaveNodeBalancers(ctx, lb.ID, k.label); err != nil {
-		return kplugin.LoadBalancerStatus{}, err
+		return klbi.LoadBalancerStatus{}, err
 	}
 	return st, nil
 }
 
-func (p *Provider) ensureOn(ctx context.Context, lb kplugin.LoadBalancer, k knobs) (kplugin.LoadBalancerStatus, error) {
+func (p *Provider) ensureOn(ctx context.Context, lb klbi.LoadBalancer, k knobs) (klbi.LoadBalancerStatus, error) {
 	l := p.nbLock(k.label)
 	l.Lock()
 	defer l.Unlock()
 	nb, err := p.findNodeBalancer(ctx, k.label)
 	if err != nil {
-		return kplugin.LoadBalancerStatus{}, err
+		return klbi.LoadBalancerStatus{}, err
 	}
 	region, err := regionOf(lb, nb)
 	if err != nil {
-		return kplugin.LoadBalancerStatus{}, err
+		return klbi.LoadBalancerStatus{}, err
 	}
 	me := hashOf(lb.ID, 12)
 	want := []string{svcTag(lb.ID)}
@@ -296,18 +297,18 @@ func (p *Provider) ensureOn(ctx context.Context, lb kplugin.LoadBalancer, k knob
 		opts := linodego.NodeBalancerCreateOptions{Label: &k.label, Region: region, ClientConnThrottle: k.throttle, Type: k.typ,
 			Tags: append(slices.Clone(p.Tags), want...)}
 		if nb, err = p.API.CreateNodeBalancer(ctx, opts); err != nil {
-			return kplugin.LoadBalancerStatus{}, apiErr("create "+what, err)
+			return klbi.LoadBalancerStatus{}, apiErr("create "+what, err)
 		}
 	} else {
 		if nb.Region != region {
-			return kplugin.LoadBalancerStatus{}, fmt.Errorf("%s is in %s; %s/%s's silos are in %s: %w", what, nb.Region, lb.Namespace, lb.Name, region, kplugin.ErrConflict)
+			return klbi.LoadBalancerStatus{}, fmt.Errorf("%s is in %s; %s/%s's silos are in %s: %w", what, nb.Region, lb.Namespace, lb.Name, region, driver.ErrConflict)
 		}
 		if k.typ != "" && nb.Type != "" && nb.Type != k.typ {
-			return kplugin.LoadBalancerStatus{}, fmt.Errorf("%s is %s, not %s: the type is fixed when it is made (remove every service on it to make it again): %w", what, nb.Type, k.typ, kplugin.ErrConflict)
+			return klbi.LoadBalancerStatus{}, fmt.Errorf("%s is %s, not %s: the type is fixed when it is made (remove every service on it to make it again): %w", what, nb.Type, k.typ, driver.ErrConflict)
 		}
 		for _, t := range nb.Tags {
 			if port, h, ok := portOwner(t); ok && h != me && hasPort(lb, port) {
-				return kplugin.LoadBalancerStatus{}, fmt.Errorf("%s: port %d is another service's: one service per port on a shared NodeBalancer: %w", what, port, kplugin.ErrConflict)
+				return klbi.LoadBalancerStatus{}, fmt.Errorf("%s: port %d is another service's: one service per port on a shared NodeBalancer: %w", what, port, driver.ErrConflict)
 			}
 		}
 		next := slices.Clone(p.Tags)
@@ -327,7 +328,7 @@ func (p *Provider) ensureOn(ctx context.Context, lb kplugin.LoadBalancer, k knob
 		}
 		if upd.Tags != nil || upd.ClientConnThrottle != nil {
 			if nb, err = p.API.UpdateNodeBalancer(ctx, nb.ID, upd); err != nil {
-				return kplugin.LoadBalancerStatus{}, apiErr("update "+what, err)
+				return klbi.LoadBalancerStatus{}, apiErr("update "+what, err)
 			}
 		}
 	}
@@ -340,7 +341,7 @@ func (p *Provider) ensureOn(ctx context.Context, lb kplugin.LoadBalancer, k knob
 	}
 	cfgs, err := p.API.ListNodeBalancerConfigs(ctx, nb.ID, nil)
 	if err != nil {
-		return kplugin.LoadBalancerStatus{}, apiErr(what+" configs", err)
+		return klbi.LoadBalancerStatus{}, apiErr(what+" configs", err)
 	}
 	byPort := map[int]linodego.NodeBalancerConfig{}
 	for _, c := range cfgs {
@@ -364,33 +365,33 @@ func (p *Provider) ensureOn(ctx context.Context, lb kplugin.LoadBalancer, k knob
 				Protocol: linodego.ProtocolTCP, ProxyProtocol: k.proxy, Algorithm: k.algo, Check: k.check,
 				CheckInterval: k.interval, CheckTimeout: k.timeout, CheckAttempts: k.attempts})
 			if err != nil {
-				return kplugin.LoadBalancerStatus{}, apiErr(fmt.Sprintf("%s port %d", what, port.Port), err)
+				return klbi.LoadBalancerStatus{}, apiErr(fmt.Sprintf("%s port %d", what, port.Port), err)
 			}
 			c = *created
 		}
 		if _, err := p.API.RebuildNodeBalancerConfig(ctx, nb.ID, c.ID, opts); err != nil {
-			return kplugin.LoadBalancerStatus{}, apiErr(fmt.Sprintf("%s port %d backends", what, port.Port), err)
+			return klbi.LoadBalancerStatus{}, apiErr(fmt.Sprintf("%s port %d backends", what, port.Port), err)
 		}
 	}
 	for port, c := range byPort {
 		if !owned[port] {
 			if err := p.API.DeleteNodeBalancerConfig(ctx, nb.ID, c.ID); err != nil && !isNotFound(err) {
-				return kplugin.LoadBalancerStatus{}, apiErr(fmt.Sprintf("%s port %d", what, port), err)
+				return klbi.LoadBalancerStatus{}, apiErr(fmt.Sprintf("%s port %d", what, port), err)
 			}
 		}
 	}
 	if nb.IPv4 == nil || *nb.IPv4 == "" {
-		return kplugin.LoadBalancerStatus{}, fmt.Errorf("%s has no IPv4 yet: %w", what, kplugin.ErrInProgress)
+		return klbi.LoadBalancerStatus{}, fmt.Errorf("%s has no IPv4 yet: %w", what, driver.ErrInProgress)
 	}
-	st := kplugin.LoadBalancerStatus{Address: *nb.IPv4, SourceRanges: []string{NodeBalancerSources}}
+	st := klbi.LoadBalancerStatus{Address: *nb.IPv4, SourceRanges: []string{NodeBalancerSources}}
 	if nb.IPv6 != nil {
 		st.AddressIPv6 = *nb.IPv6 // a NodeBalancer answers on IPv6 too, to backends on private IPv4 (E053)
 	}
 	return st, nil
 }
 
-func hasPort(lb kplugin.LoadBalancer, port int) bool {
-	return slices.ContainsFunc(lb.Ports, func(p kplugin.Port) bool { return p.Port == port })
+func hasPort(lb klbi.LoadBalancer, port int) bool {
+	return slices.ContainsFunc(lb.Ports, func(p klbi.Port) bool { return p.Port == port })
 }
 
 func sameSet(a, b []string) bool {
@@ -468,29 +469,29 @@ func (p *Provider) leave(ctx context.Context, label, tag, me string) error {
 // ensureSharedIP shares lb.Address (a Provider IP: reserved in the hosts' region) with every
 // Linode host in that region, so whichever of them has the silo can announce it. A reserved
 // address no Linode has yet is assigned to the silo's host first.
-func (p *Provider) ensureSharedIP(ctx context.Context, lb kplugin.LoadBalancer) (kplugin.LoadBalancerStatus, error) {
+func (p *Provider) ensureSharedIP(ctx context.Context, lb klbi.LoadBalancer) (klbi.LoadBalancerStatus, error) {
 	addr, err := netip.ParseAddr(lb.Address)
 	if err != nil || !addr.Is4() {
-		return kplugin.LoadBalancerStatus{}, fmt.Errorf("%s needs its IP's address (an IP of type Provider, reserved in a region)", ClassSharedIP)
+		return klbi.LoadBalancerStatus{}, fmt.Errorf("%s needs its IP's address (an IP of type Provider, reserved in a region)", ClassSharedIP)
 	}
 	ip, err := p.API.GetIPAddress(ctx, addr.String())
 	if err != nil {
-		return kplugin.LoadBalancerStatus{}, apiErr("IP address "+addr.String()+" (is it in this account?)", err)
+		return klbi.LoadBalancerStatus{}, apiErr("IP address "+addr.String()+" (is it in this account?)", err)
 	}
 	if ok, err := p.kevasos(ctx, ip); err != nil {
-		return kplugin.LoadBalancerStatus{}, err
+		return klbi.LoadBalancerStatus{}, err
 	} else if !ok {
-		return kplugin.LoadBalancerStatus{}, fmt.Errorf("IP %s isn't reserved: not sharing it (only addresses Kevaso reserved are shared)", addr)
+		return klbi.LoadBalancerStatus{}, fmt.Errorf("IP %s isn't reserved: not sharing it (only addresses Kevaso reserved are shared)", addr)
 	}
 	if len(lb.Backends) == 0 {
-		return kplugin.LoadBalancerStatus{}, fmt.Errorf("shared IP %s: no backend host", addr)
+		return klbi.LoadBalancerStatus{}, fmt.Errorf("shared IP %s: no backend host", addr)
 	}
 	if b := lb.Backends[0]; b.Region != ip.Region {
-		return kplugin.LoadBalancerStatus{}, fmt.Errorf("%s is in %s; the silo's host %s is in %s: a Provider IP reaches its region only", addr, ip.Region, b.Name, b.Region)
+		return klbi.LoadBalancerStatus{}, fmt.Errorf("%s is in %s; the silo's host %s is in %s: a Provider IP reaches its region only", addr, ip.Region, b.Name, b.Region)
 	}
 	owner, err := p.assignIfUnassigned(ctx, ip, lb.Backends[0])
 	if err != nil {
-		return kplugin.LoadBalancerStatus{}, err
+		return klbi.LoadBalancerStatus{}, err
 	}
 	for _, h := range lb.Hosts {
 		if h.Region != ip.Region {
@@ -498,7 +499,7 @@ func (p *Provider) ensureSharedIP(ctx context.Context, lb kplugin.LoadBalancer) 
 		}
 		id, err := linodeID(h)
 		if err != nil {
-			return kplugin.LoadBalancerStatus{}, err
+			return klbi.LoadBalancerStatus{}, err
 		}
 		if id == owner {
 			continue // its own address
@@ -509,10 +510,10 @@ func (p *Provider) ensureSharedIP(ctx context.Context, lb kplugin.LoadBalancer) 
 			}
 			return append(cur, addr.String())
 		}); err != nil {
-			return kplugin.LoadBalancerStatus{}, err
+			return klbi.LoadBalancerStatus{}, err
 		}
 	}
-	return kplugin.LoadBalancerStatus{Address: addr.String()}, nil
+	return klbi.LoadBalancerStatus{Address: addr.String()}, nil
 }
 
 // setShared changes the list of IPs shared with a Linode (the API replaces the whole list).
@@ -546,7 +547,7 @@ func (p *Provider) setShared(ctx context.Context, linode int, change func([]stri
 // address is left as it is.
 func (p *Provider) unshare(ctx context.Context, address string) error {
 	if address == "" {
-		return kplugin.ErrNotFound
+		return driver.ErrNotFound
 	}
 	ip, err := p.API.GetIPAddress(ctx, address)
 	if err != nil {

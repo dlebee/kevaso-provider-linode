@@ -10,7 +10,12 @@ import (
 	"strings"
 	"testing"
 
-	"kevaso.com/core/sdk/kplugin"
+	"kevaso.com/core/sdk/driver"
+	"kevaso.com/core/sdk/kai"
+	"kevaso.com/core/sdk/kdi"
+	"kevaso.com/core/sdk/khi"
+	"kevaso.com/core/sdk/klbi"
+	"kevaso.com/core/sdk/ksi"
 )
 
 var ctx = context.Background()
@@ -19,20 +24,20 @@ func TestDescribeHosts(t *testing.T) {
 	f, p := newFakeAPI(t)
 	f.addLinode(11, "ca-central", "172.105.1.1", "192.168.140.7")
 	f.addLinode(12, "us-ord", "172.232.2.2")
-	got, err := p.DescribeHosts(ctx, []kplugin.Host{{Name: "tor", ExternalIP: "172.105.1.1"}, {Name: "chi", InternalIP: "192.168.150.2", ExternalIP: "172.232.2.2"}, {Name: "home", ExternalIP: "203.0.113.4"}})
+	got, err := p.DescribeHosts(ctx, []khi.Host{{Name: "tor", ExternalIP: "172.105.1.1"}, {Name: "chi", InternalIP: "192.168.150.2", ExternalIP: "172.232.2.2"}, {Name: "home", ExternalIP: "203.0.113.4"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0] != (kplugin.HostInfo{Name: "tor", ID: "11", Region: "ca-central", PrivateAddress: "192.168.140.7"}) ||
-		got[1] != (kplugin.HostInfo{Name: "chi", ID: "12", Region: "us-ord"}) {
+	if len(got) != 2 || got[0] != (khi.HostInfo{Name: "tor", ID: "11", Region: "ca-central", PrivateAddress: "192.168.140.7"}) ||
+		got[1] != (khi.HostInfo{Name: "chi", ID: "12", Region: "us-ord"}) {
 		t.Fatalf("%+v", got)
 	}
 }
 
 func TestVolumeLifecycle(t *testing.T) {
 	f, p := newFakeAPI(t)
-	tor := kplugin.HostInfo{Name: "tor", ID: "11", Region: "ca-central"}
-	v := kplugin.Volume{Class: ClassBlock, ID: "u/data", Name: "kvo-payments-db-data-abcde", SizeBytes: 3 << 30, Region: "ca-central"}
+	tor := khi.HostInfo{Name: "tor", ID: "11", Region: "ca-central"}
+	v := ksi.Volume{Class: ClassBlock, ID: "u/data", Name: "kvo-payments-db-data-abcde", SizeBytes: 3 << 30, Region: "ca-central"}
 	st, err := p.EnsureVolume(ctx, v)
 	if err != nil || st.Handle == "" || st.SizeBytes != 10<<30 {
 		t.Fatalf("ensure: %+v %v (sizes round up to Linode's 10 GiB minimum)", st, err)
@@ -40,7 +45,7 @@ func TestVolumeLifecycle(t *testing.T) {
 	if again, _ := p.EnsureVolume(ctx, v); again.Handle != st.Handle {
 		t.Fatalf("ensure twice made another volume: %s vs %s", again.Handle, st.Handle)
 	}
-	if _, err := p.EnsureVolume(ctx, kplugin.Volume{Class: ClassBlock, ID: "u/data", Name: v.Name, SizeBytes: 1, Region: "us-ord"}); err == nil {
+	if _, err := p.EnsureVolume(ctx, ksi.Volume{Class: ClassBlock, ID: "u/data", Name: v.Name, SizeBytes: 1, Region: "us-ord"}); err == nil {
 		t.Fatal("the same volume in another region")
 	}
 	id, _, _ := parseHandle(st.Handle)
@@ -48,38 +53,38 @@ func TestVolumeLifecycle(t *testing.T) {
 	if label != "kvo-payments-db-data-ab-"+identity("u/data")[:8] || len(label) > maxLabel {
 		t.Fatalf("label %s", label)
 	}
-	at, err := p.AttachVolume(ctx, kplugin.Attachment{Class: ClassBlock, Handle: st.Handle, Host: tor})
+	at, err := p.AttachVolume(ctx, ksi.Attachment{Class: ClassBlock, Handle: st.Handle, Host: tor})
 	if err != nil || at.Device != "/dev/disk/by-id/scsi-0Linode_Volume_"+label {
 		t.Fatalf("attach: %+v %v", at, err)
 	}
 	// Attached elsewhere: a conflict, never a silent move.
-	chi := kplugin.HostInfo{Name: "chi", ID: "12", Region: "ca-central"}
-	if _, err := p.AttachVolume(ctx, kplugin.Attachment{Class: ClassBlock, Handle: st.Handle, Host: chi}); !errors.Is(err, kplugin.ErrConflict) {
+	chi := khi.HostInfo{Name: "chi", ID: "12", Region: "ca-central"}
+	if _, err := p.AttachVolume(ctx, ksi.Attachment{Class: ClassBlock, Handle: st.Handle, Host: chi}); !errors.Is(err, driver.ErrConflict) {
 		t.Fatalf("attach while attached elsewhere: %v", err)
 	}
-	if err := p.DeleteVolume(ctx, kplugin.VolumeRef{Class: ClassBlock, Handle: st.Handle}); err == nil {
+	if err := p.DeleteVolume(ctx, ksi.VolumeRef{Class: ClassBlock, Handle: st.Handle}); err == nil {
 		t.Fatal("deleted an attached volume")
 	}
 	// E032: the first detach request goes nowhere. The call doesn't block: in progress, and the
 	// request is made again once DetachRetry has passed.
 	f.hangDetach = 1
-	err = p.DetachVolume(ctx, kplugin.Attachment{Class: ClassBlock, Handle: st.Handle, Host: tor})
-	if !errors.Is(err, kplugin.ErrInProgress) {
+	err = p.DetachVolume(ctx, ksi.Attachment{Class: ClassBlock, Handle: st.Handle, Host: tor})
+	if !errors.Is(err, driver.ErrInProgress) {
 		t.Fatalf("hung detach: %v", err)
 	}
-	if err := p.DetachVolume(ctx, kplugin.Attachment{Class: ClassBlock, Handle: st.Handle, Host: tor}); err != nil {
+	if err := p.DetachVolume(ctx, ksi.Attachment{Class: ClassBlock, Handle: st.Handle, Host: tor}); err != nil {
 		t.Fatalf("detach asked again: %v", err)
 	}
 	if n := count(f.calls, "POST /volumes/"+strconv.Itoa(id)+"/detach"); n != 2 {
 		t.Fatalf("detach requests: %d, want 2 (%v)", n, f.calls)
 	}
-	if err := p.DetachVolume(ctx, kplugin.Attachment{Class: ClassBlock, Handle: st.Handle, Host: tor}); err != nil {
+	if err := p.DetachVolume(ctx, ksi.Attachment{Class: ClassBlock, Handle: st.Handle, Host: tor}); err != nil {
 		t.Fatalf("detach when detached: %v", err)
 	}
-	if err := p.DeleteVolume(ctx, kplugin.VolumeRef{Class: ClassBlock, Handle: st.Handle}); err != nil {
+	if err := p.DeleteVolume(ctx, ksi.VolumeRef{Class: ClassBlock, Handle: st.Handle}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.DeleteVolume(ctx, kplugin.VolumeRef{Class: ClassBlock, Handle: st.Handle}); !errors.Is(err, kplugin.ErrNotFound) {
+	if err := p.DeleteVolume(ctx, ksi.VolumeRef{Class: ClassBlock, Handle: st.Handle}); !errors.Is(err, driver.ErrNotFound) {
 		t.Fatalf("delete twice: %v", err)
 	}
 }
@@ -101,9 +106,9 @@ func TestNodeBalancerNodeLabelFits(t *testing.T) {
 	f, p := newFakeAPI(t)
 	long := strings.Repeat("h", 40)
 	other := strings.Repeat("h", 39) + "z"
-	lb := kplugin.LoadBalancer{Class: ClassNodeBalancer, ID: "0f8c6a9e-1111-2222-3333-444455556666", Namespace: "shop", Name: "web",
-		Ports: []kplugin.Port{{Name: "http", Protocol: "TCP", Port: 80, NodePort: 30000}},
-		Backends: []kplugin.HostInfo{
+	lb := klbi.LoadBalancer{Class: ClassNodeBalancer, ID: "0f8c6a9e-1111-2222-3333-444455556666", Namespace: "shop", Name: "web",
+		Ports: []klbi.Port{{Name: "http", Protocol: "TCP", Port: 80, NodePort: 30000}},
+		Backends: []khi.HostInfo{
 			{Name: "w1", ID: "11", Region: "ca-central", PrivateAddress: "192.168.140.7"},
 			{Name: long, ID: "12", Region: "ca-central", PrivateAddress: "192.168.140.8"},
 			{Name: other, ID: "13", Region: "ca-central", PrivateAddress: "192.168.140.9"},
@@ -139,10 +144,10 @@ func TestNodeBalancerNodeLabelFits(t *testing.T) {
 
 func TestNodeBalancer(t *testing.T) {
 	f, p := newFakeAPI(t)
-	tor := kplugin.HostInfo{Name: "tor", ID: "11", Region: "ca-central", PrivateAddress: "192.168.140.7"}
-	lb := kplugin.LoadBalancer{Class: ClassNodeBalancer, ID: "0f8c6a9e-1111-2222-3333-444455556666", Namespace: "shop", Name: "web",
-		Ports:    []kplugin.Port{{Name: "http", Protocol: "TCP", Port: 80, NodePort: 30000}, {Name: "https", Protocol: "TCP", Port: 443, NodePort: 30001}},
-		Backends: []kplugin.HostInfo{tor}}
+	tor := khi.HostInfo{Name: "tor", ID: "11", Region: "ca-central", PrivateAddress: "192.168.140.7"}
+	lb := klbi.LoadBalancer{Class: ClassNodeBalancer, ID: "0f8c6a9e-1111-2222-3333-444455556666", Namespace: "shop", Name: "web",
+		Ports:    []klbi.Port{{Name: "http", Protocol: "TCP", Port: 80, NodePort: 30000}, {Name: "https", Protocol: "TCP", Port: 443, NodePort: 30001}},
+		Backends: []khi.HostInfo{tor}}
 	st, err := p.EnsureLoadBalancer(ctx, lb)
 	if err != nil || st.Address == "" || st.SourceRanges[0] != NodeBalancerSources {
 		t.Fatalf("ensure: %+v %v", st, err)
@@ -170,7 +175,7 @@ func TestNodeBalancer(t *testing.T) {
 		t.Fatalf("backends: %s", got)
 	}
 	// The silo moved to another host and dropped a port: same NodeBalancer, same address.
-	lb.Backends = []kplugin.HostInfo{{Name: "tor2", ID: "13", Region: "ca-central", PrivateAddress: "192.168.150.9"}}
+	lb.Backends = []khi.HostInfo{{Name: "tor2", ID: "13", Region: "ca-central", PrivateAddress: "192.168.150.9"}}
 	lb.Ports = lb.Ports[:1]
 	st2, err := p.EnsureLoadBalancer(ctx, lb)
 	if err != nil || st2.Address != st.Address || len(f.nbs) != 1 {
@@ -181,19 +186,19 @@ func TestNodeBalancer(t *testing.T) {
 	}
 	// A host without a private address can't be a backend; UDP isn't forwarded.
 	bad := lb
-	bad.Backends = []kplugin.HostInfo{{Name: "pub", ID: "14", Region: "ca-central"}}
+	bad.Backends = []khi.HostInfo{{Name: "pub", ID: "14", Region: "ca-central"}}
 	if _, err := p.EnsureLoadBalancer(ctx, bad); err == nil || !strings.Contains(err.Error(), "private IPv4") {
 		t.Fatalf("no private address: %v", err)
 	}
 	udp := lb
-	udp.Ports = []kplugin.Port{{Name: "dns", Protocol: "UDP", Port: 53, NodePort: 30002}}
+	udp.Ports = []klbi.Port{{Name: "dns", Protocol: "UDP", Port: 53, NodePort: 30002}}
 	if _, err := p.EnsureLoadBalancer(ctx, udp); err == nil {
 		t.Fatal("UDP through a NodeBalancer")
 	}
-	if err := p.DeleteLoadBalancer(ctx, kplugin.LoadBalancerRef{Class: ClassNodeBalancer, ID: lb.ID}); err != nil || len(f.nbs) != 0 {
+	if err := p.DeleteLoadBalancer(ctx, klbi.LoadBalancerRef{Class: ClassNodeBalancer, ID: lb.ID}); err != nil || len(f.nbs) != 0 {
 		t.Fatalf("delete: %v %v", err, f.nbs)
 	}
-	if err := p.DeleteLoadBalancer(ctx, kplugin.LoadBalancerRef{Class: ClassNodeBalancer, ID: lb.ID}); !errors.Is(err, kplugin.ErrNotFound) {
+	if err := p.DeleteLoadBalancer(ctx, klbi.LoadBalancerRef{Class: ClassNodeBalancer, ID: lb.ID}); !errors.Is(err, driver.ErrNotFound) {
 		t.Fatalf("delete twice: %v", err)
 	}
 }
@@ -205,9 +210,9 @@ func TestSharedIP(t *testing.T) {
 	f.addLinode(12, "ca-central", "172.105.2.2")
 	f.shared[12] = []string{"172.105.9.9"}   // already shares something else: kept
 	f.ips["172.105.3.63"]["reserved"] = true // reserved by Kevaso, assigned to 10 (K-044)
-	hosts := []kplugin.HostInfo{{Name: "a", ID: "11", Region: "ca-central"}, {Name: "b", ID: "12", Region: "ca-central"}}
-	lb := kplugin.LoadBalancer{Class: ClassSharedIP, ID: "u", Address: "172.105.3.63", Backends: hosts[:1], Hosts: hosts,
-		Ports: []kplugin.Port{{Name: "p2p", Protocol: "UDP", Port: 30303}}}
+	hosts := []khi.HostInfo{{Name: "a", ID: "11", Region: "ca-central"}, {Name: "b", ID: "12", Region: "ca-central"}}
+	lb := klbi.LoadBalancer{Class: ClassSharedIP, ID: "u", Address: "172.105.3.63", Backends: hosts[:1], Hosts: hosts,
+		Ports: []klbi.Port{{Name: "p2p", Protocol: "UDP", Port: 30303}}}
 	st, err := p.EnsureLoadBalancer(ctx, lb)
 	if err != nil || st.Address != "172.105.3.63" {
 		t.Fatalf("ensure: %+v %v", st, err)
@@ -218,7 +223,7 @@ func TestSharedIP(t *testing.T) {
 	if _, err := p.EnsureLoadBalancer(ctx, lb); err != nil || count(f.calls, "POST /networking/ips/share") != 2 {
 		t.Fatalf("ensure again changed the shares: %v %v", err, f.calls)
 	}
-	lb.Backends = []kplugin.HostInfo{{Name: "c", ID: "20", Region: "us-ord"}}
+	lb.Backends = []khi.HostInfo{{Name: "c", ID: "20", Region: "us-ord"}}
 	if _, err := p.EnsureLoadBalancer(ctx, lb); err == nil || !strings.Contains(err.Error(), "is in ca-central") {
 		t.Fatalf("a host in another region: %v", err)
 	}
@@ -226,7 +231,7 @@ func TestSharedIP(t *testing.T) {
 	if _, err := p.EnsureLoadBalancer(ctx, lb); err == nil {
 		t.Fatal("no address")
 	}
-	if err := p.DeleteLoadBalancer(ctx, kplugin.LoadBalancerRef{Class: ClassSharedIP, ID: "u", Address: "172.105.3.63"}); err != nil {
+	if err := p.DeleteLoadBalancer(ctx, klbi.LoadBalancerRef{Class: ClassSharedIP, ID: "u", Address: "172.105.3.63"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.shared[11]) != 0 || fmt.Sprint(f.shared[12]) != "[172.105.9.9]" {
@@ -240,7 +245,7 @@ func TestDNS(t *testing.T) {
 	f.domains[2] = map[string]any{"id": 2, "domain": "shop.example.com", "type": "master"}
 	f.next = 10
 	f.records[1] = []map[string]any{{"id": 5, "type": "A", "name": "www", "target": "198.51.100.1", "ttl_sec": 300}}
-	r := kplugin.Record{Provider: DNSName, Name: "api.shop.example.com", Type: "A", Values: []string{"172.233.0.9"}, TTL: 120, Owner: "kevaso:c/ingress/shop/api"}
+	r := kdi.Record{Provider: DNSName, Name: "api.shop.example.com", Type: "A", Values: []string{"172.233.0.9"}, TTL: 120, Owner: "kevaso:c/ingress/shop/api"}
 	if err := p.EnsureRecord(ctx, r); err != nil {
 		t.Fatal(err)
 	}
@@ -270,18 +275,18 @@ func TestDNS(t *testing.T) {
 	// Someone else's: never touched.
 	other := r
 	other.Owner = "kevaso:other/ingress/x/y"
-	if err := p.EnsureRecord(ctx, other); !errors.Is(err, kplugin.ErrConflict) {
+	if err := p.EnsureRecord(ctx, other); !errors.Is(err, driver.ErrConflict) {
 		t.Fatalf("another owner: %v", err)
 	}
-	www := kplugin.Record{Provider: DNSName, Name: "www.example.com", Type: "A", Values: []string{"172.233.0.9"}, Owner: r.Owner}
-	if err := p.EnsureRecord(ctx, www); !errors.Is(err, kplugin.ErrConflict) || recs(1) != "A www 198.51.100.1" {
+	www := kdi.Record{Provider: DNSName, Name: "www.example.com", Type: "A", Values: []string{"172.233.0.9"}, Owner: r.Owner}
+	if err := p.EnsureRecord(ctx, www); !errors.Is(err, driver.ErrConflict) || recs(1) != "A www 198.51.100.1" {
 		t.Fatalf("a record not made by Kevaso: %v; %s", err, recs(1))
 	}
-	if err := p.EnsureRecord(ctx, kplugin.Record{Name: "x.example.org", Type: "A", Values: []string{"1.2.3.4"}, Owner: "o"}); err == nil {
+	if err := p.EnsureRecord(ctx, kdi.Record{Name: "x.example.org", Type: "A", Values: []string{"1.2.3.4"}, Owner: "o"}); err == nil {
 		t.Fatal("a name in no zone")
 	}
 	// DNS-01: a TXT, then cleaned up with its owner record.
-	txt := kplugin.Record{Provider: DNSName, Name: "_acme-challenge.shop.example.com", Type: "TXT", Values: []string{"tok"}, TTL: 60, Owner: "kevaso:c/acme"}
+	txt := kdi.Record{Provider: DNSName, Name: "_acme-challenge.shop.example.com", Type: "TXT", Values: []string{"tok"}, TTL: 60, Owner: "kevaso:c/acme"}
 	if err := p.EnsureRecord(ctx, txt); err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +299,7 @@ func TestDNS(t *testing.T) {
 	if got := recs(2); got != "" {
 		t.Fatalf("left behind: %s", got)
 	}
-	if err := p.DeleteRecord(ctx, r); !errors.Is(err, kplugin.ErrNotFound) {
+	if err := p.DeleteRecord(ctx, r); !errors.Is(err, driver.ErrNotFound) {
 		t.Fatalf("delete twice: %v", err)
 	}
 }
@@ -312,9 +317,9 @@ func hasWrite(calls []string) bool {
 // service's node port.
 func TestNodeBalancerForAService(t *testing.T) {
 	f, p := newFakeAPI(t)
-	lb := kplugin.LoadBalancer{Class: ClassNodeBalancer, ID: "5e1f0000-aaaa-bbbb-cccc-ddddeeeeffff", Namespace: "web3", Name: "rpc",
-		Ports: []kplugin.Port{{Name: "rpc", Protocol: "TCP", Port: 8545, NodePort: 32000}},
-		Backends: []kplugin.HostInfo{
+	lb := klbi.LoadBalancer{Class: ClassNodeBalancer, ID: "5e1f0000-aaaa-bbbb-cccc-ddddeeeeffff", Namespace: "web3", Name: "rpc",
+		Ports: []klbi.Port{{Name: "rpc", Protocol: "TCP", Port: 8545, NodePort: 32000}},
+		Backends: []khi.HostInfo{
 			{Name: "tor1", ID: "11", Region: "ca-central", PrivateAddress: "192.168.140.7"},
 			{Name: "tor2", ID: "12", Region: "ca-central", PrivateAddress: "192.168.140.8"}}}
 	if _, err := p.EnsureLoadBalancer(ctx, lb); err != nil {
@@ -336,12 +341,12 @@ func TestNodeBalancerForAService(t *testing.T) {
 
 // linode-block is regional: a silo on it can move to another Linode in the region.
 func TestBlockIsRegional(t *testing.T) {
-	info, err := (&Provider{}).Info(context.Background())
+	classes, err := (&Provider{}).StorageClasses(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(info.Storage) != 1 || info.Storage[0].Topology != kplugin.TopologyRegion {
-		t.Fatalf("storage classes %+v", info.Storage)
+	if len(classes) != 1 || classes[0].Name != ClassBlock || classes[0].Topology != ksi.TopologyRegion {
+		t.Fatalf("storage classes %+v", classes)
 	}
 }
 
@@ -359,7 +364,7 @@ func TestLabelPrefix(t *testing.T) {
 			t.Errorf("label(%s) = %s (%d), want %s", name, got, len(got), want)
 		}
 	}
-	st, err := p.EnsureVolume(ctx, kplugin.Volume{Class: ClassBlock, ID: "u/data", Name: "kvo-e2e-db-data-abcde", SizeBytes: 1, Region: "ca-central"})
+	st, err := p.EnsureVolume(ctx, ksi.Volume{Class: ClassBlock, ID: "u/data", Name: "kvo-e2e-db-data-abcde", SizeBytes: 1, Region: "ca-central"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +372,7 @@ func TestLabelPrefix(t *testing.T) {
 	if l := f.volumes[id]["label"]; l != "kvt-wk-a1b2c3-e2e-db-da-"+identity("u/data")[:8] {
 		t.Fatalf("volume label %v", l)
 	}
-	if again, _ := p.EnsureVolume(ctx, kplugin.Volume{Class: ClassBlock, ID: "u/data", Name: "kvo-e2e-db-data-abcde", SizeBytes: 1, Region: "ca-central"}); again.Handle != st.Handle {
+	if again, _ := p.EnsureVolume(ctx, ksi.Volume{Class: ClassBlock, ID: "u/data", Name: "kvo-e2e-db-data-abcde", SizeBytes: 1, Region: "ca-central"}); again.Handle != st.Handle {
 		t.Fatalf("not found again by its prefixed label: %s vs %s", again.Handle, st.Handle)
 	}
 	p.LabelPrefix = ""
@@ -384,20 +389,20 @@ func TestAddresses(t *testing.T) {
 	f, p := newFakeAPI(t)
 	f.addLinode(11, "ca-central", "172.105.1.1")
 	f.addLinode(12, "ca-central", "172.105.2.2")
-	hosts := []kplugin.HostInfo{{Name: "a", ID: "11", Region: "ca-central"}, {Name: "b", ID: "12", Region: "ca-central"}}
-	st, err := p.ReserveAddress(ctx, kplugin.AddressReservation{Class: ClassSharedIP, ID: "ip-uid", Namespace: "web3", Name: "eth", Region: "ca-central"})
+	hosts := []khi.HostInfo{{Name: "a", ID: "11", Region: "ca-central"}, {Name: "b", ID: "12", Region: "ca-central"}}
+	st, err := p.ReserveAddress(ctx, kai.AddressReservation{Class: ClassSharedIP, ID: "ip-uid", Namespace: "web3", Name: "eth", Region: "ca-central"})
 	if err != nil || st.Address == "" || st.Region != "ca-central" || !strings.HasPrefix(st.Handle, "reserved:") {
 		t.Fatalf("reserve: %+v %v", st, err)
 	}
-	if _, err := p.ReserveAddress(ctx, kplugin.AddressReservation{Class: ClassSharedIP, ID: "x"}); err == nil {
+	if _, err := p.ReserveAddress(ctx, kai.AddressReservation{Class: ClassSharedIP, ID: "x"}); err == nil {
 		t.Fatal("reserving needs a region")
 	}
-	if _, err := p.ReserveAddress(ctx, kplugin.AddressReservation{Class: ClassNodeBalancer, ID: "x", Region: "ca-central"}); !errors.Is(err, kplugin.ErrUnsupported) {
+	if _, err := p.ReserveAddress(ctx, kai.AddressReservation{Class: ClassNodeBalancer, ID: "x", Region: "ca-central"}); !errors.Is(err, driver.ErrUnsupported) {
 		t.Fatalf("a NodeBalancer address apart from its balancer: %v", err)
 	}
 	// A silo on b holds it: assigned to b (nobody had it), shared with a.
-	lb := kplugin.LoadBalancer{Class: ClassSharedIP, ID: "ip-uid", Address: st.Address, Backends: hosts[1:], Hosts: hosts,
-		Ports: []kplugin.Port{{Name: "p2p", Protocol: "UDP", Port: 30303}}}
+	lb := klbi.LoadBalancer{Class: ClassSharedIP, ID: "ip-uid", Address: st.Address, Backends: hosts[1:], Hosts: hosts,
+		Ports: []klbi.Port{{Name: "p2p", Protocol: "UDP", Port: 30303}}}
 	if got, err := p.EnsureLoadBalancer(ctx, lb); err != nil || got.Address != st.Address {
 		t.Fatalf("share: %+v %v", got, err)
 	}
@@ -410,58 +415,58 @@ func TestAddresses(t *testing.T) {
 		t.Fatalf("after the move: %v %v", err, f.ips[st.Address])
 	}
 	// Let go, then released: unshared and the reservation deleted; twice is NotFound.
-	if err := p.DeleteLoadBalancer(ctx, kplugin.LoadBalancerRef{Class: ClassSharedIP, ID: "ip-uid", Address: st.Address}); err != nil || len(f.shared[11]) != 0 {
+	if err := p.DeleteLoadBalancer(ctx, klbi.LoadBalancerRef{Class: ClassSharedIP, ID: "ip-uid", Address: st.Address}); err != nil || len(f.shared[11]) != 0 {
 		t.Fatalf("let go: %v %v", err, f.shared)
 	}
 	if _, ok := f.ips[st.Address]; !ok {
 		t.Fatal("letting go released the address")
 	}
-	ref := kplugin.AddressRef{Class: ClassSharedIP, ID: "ip-uid", Address: st.Address, Handle: st.Handle}
+	ref := kai.AddressRef{Class: ClassSharedIP, ID: "ip-uid", Address: st.Address, Handle: st.Handle}
 	if err := p.ReleaseAddress(ctx, ref); err != nil {
 		t.Fatalf("release: %v", err)
 	}
 	if _, ok := f.ips[st.Address]; ok {
 		t.Fatal("still reserved after release")
 	}
-	if err := p.ReleaseAddress(ctx, ref); !errors.Is(err, kplugin.ErrNotFound) {
+	if err := p.ReleaseAddress(ctx, ref); !errors.Is(err, driver.ErrNotFound) {
 		t.Fatalf("release twice: %v", err)
 	}
 	// Asking for an address, a region without BGP failover, an annotation on the IP: refused.
-	if _, err := p.ReserveAddress(ctx, kplugin.AddressReservation{Class: ClassSharedIP, ID: "own", Region: "ca-central", Address: "172.105.3.63"}); err == nil {
+	if _, err := p.ReserveAddress(ctx, kai.AddressReservation{Class: ClassSharedIP, ID: "own", Region: "ca-central", Address: "172.105.3.63"}); err == nil {
 		t.Fatal("a Provider IP with an address asked for")
 	}
-	if _, err := p.ReserveAddress(ctx, kplugin.AddressReservation{Class: ClassSharedIP, ID: "y", Region: "mars-1"}); err == nil || !strings.Contains(err.Error(), "BGP") {
+	if _, err := p.ReserveAddress(ctx, kai.AddressReservation{Class: ClassSharedIP, ID: "y", Region: "mars-1"}); err == nil || !strings.Contains(err.Error(), "BGP") {
 		t.Fatalf("a region without BGP: %v", err)
 	}
-	if _, err := p.ReserveAddress(ctx, kplugin.AddressReservation{Class: ClassSharedIP, ID: "y", Region: "ca-central",
+	if _, err := p.ReserveAddress(ctx, kai.AddressReservation{Class: ClassSharedIP, ID: "y", Region: "ca-central",
 		Annotations: map[string]string{"linode.kevaso.com/nodebalancer": "edge"}}); err == nil || !strings.Contains(err.Error(), "goes on service") {
 		t.Fatalf("a service annotation on an IP: %v", err)
 	}
-	if err := p.ReleaseAddress(ctx, kplugin.AddressRef{Class: ClassNodeBalancer, ID: "x"}); !errors.Is(err, kplugin.ErrNotFound) {
+	if err := p.ReleaseAddress(ctx, kai.AddressRef{Class: ClassNodeBalancer, ID: "x"}); !errors.Is(err, driver.ErrNotFound) {
 		t.Fatalf("releasing a NodeBalancer nobody has: %v", err)
 	}
 }
 
 func TestInfoSaysWhatEachClassCan(t *testing.T) {
 	_, p := newFakeAPI(t)
-	info, _ := p.Info(ctx)
+	info, _ := p.LoadBalancerInfo(ctx)
 	n := info.Networking
 	if err := n.Check(); err != nil || n == nil {
 		t.Fatalf("networking: %+v %v", n, err)
 	}
-	if !n.ProviderIPs || !n.LoadBalancers || n.FrontWithIP || !n.KeepsClientIP || n.Reach != kplugin.FollowsRegion || !n.OwnHostsOnly ||
+	if !n.ProviderIPs || !n.LoadBalancers || n.FrontWithIP || !n.KeepsClientIP || n.Reach != klbi.FollowsRegion || !n.OwnHostsOnly ||
 		!slices.Contains(n.Regions, "ca-central") || !slices.Contains(n.Regions, "us-ord") {
 		t.Errorf("networking: %+v", n)
 	}
 	for _, a := range n.Annotations {
-		if strings.Contains(a.Key, "kevaso.com") || !a.Goes(kplugin.OnService) || a.Goes(kplugin.OnIP) {
+		if strings.Contains(a.Key, "kevaso.com") || !a.Goes(klbi.OnService) || a.Goes(klbi.OnIP) {
 			t.Errorf("annotation %+v: declared without the domain, on services", a)
 		}
 	}
-	for _, c := range info.LoadBalancers {
+	for _, c := range info.Classes {
 		switch c.Name {
 		case ClassSharedIP:
-			if !c.Reserve || !c.SendsFrom || c.Follows != kplugin.FollowsRegion {
+			if !c.Reserve || !c.SendsFrom || c.Follows != klbi.FollowsRegion {
 				t.Errorf("%s: %+v", c.Name, c)
 			}
 		case ClassNodeBalancer:

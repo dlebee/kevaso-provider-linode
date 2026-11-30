@@ -37,7 +37,7 @@ import (
 
 	"github.com/linode/linodego"
 
-	"kevaso.com/core/sdk/kplugin"
+	"kevaso.com/core/sdk/ksi"
 	"kevaso.com/provider-linode/linode"
 )
 
@@ -303,7 +303,7 @@ func pfVolumes(t *testing.T, h *ha3, labelPrefix string) {
 	// A label taken by a volume Kevaso didn't make: refused, never adopted.
 	p := &linode.Provider{LabelPrefix: labelPrefix}
 	s, _ = h.volSilo(ns, "db")
-	label := p.LabelFor(kplugin.Volume{ID: s.Metadata.UID + "/logs", Name: "kvo-" + ns + "-db-logs-" + s.Metadata.UID[:5]})
+	label := p.LabelFor(ksi.Volume{ID: s.Metadata.UID + "/logs", Name: "kvo-" + ns + "-db-logs-" + s.Metadata.UID[:5]})
 	squat, err := h.b.API.CreateVolume(ctx, linodego.VolumeCreateOptions{Label: label, Region: h.b.Region, Size: 10, Tags: []string{h.b.Tag}})
 	if err != nil {
 		t.Fatalf("a volume labelled %s: %v", label, err)
