@@ -84,3 +84,40 @@ func TestManifestFill(t *testing.T) {
 		t.Errorf("a placeholder or the example config left:\n%s", out)
 	}
 }
+
+// provider-juicefs's placeholders, and a StorageClass after the Provider: only the Provider is
+// taken, with no controller side's config, and no arm64 source.
+func TestManifestFillOtherPlaceholders(t *testing.T) {
+	raw := []byte(`apiVersion: kevaso/v1
+kind: Provider
+metadata: { name: juicefs }
+spec:
+  version: 0.2.0
+  drivers: [ksi]
+  nodeSide:
+    needs: { root: true, capabilities: [CAP_SYS_ADMIN], devices: [/dev/fuse], hostMounts: true }
+    sources:
+    - {os: linux, arch: amd64, url: "@BASE_URL@/kevaso-provider-juicefs-linux-amd64", sha256: "@SHA256_LINUX_AMD64@"}
+    - {os: linux, arch: arm64, url: "@BASE_URL@/kevaso-provider-juicefs-linux-arm64", sha256: "@SHA256_LINUX_ARM64@"}
+---
+apiVersion: kevaso/v1
+kind: StorageClass
+metadata: { name: juicefs }
+spec: { provider: juicefs, driver: juicefs }
+`)
+	m, err := ParseManifest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Name != "juicefs" || m.Controller || len(m.Files) != 1 || m.Files[0] != "kevaso-provider-juicefs-linux-amd64" {
+		t.Fatalf("parsed: %+v", m)
+	}
+	out, err := m.Fill("http://203.0.113.1:8099/juicefs", strings.Repeat("cd", 32), map[string]string{"juicefsBinary": "/usr/local/bin/juicefs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "@") || strings.Contains(out, "arm64") || strings.Contains(out, "StorageClass") ||
+		!strings.Contains(out, "http://203.0.113.1:8099/juicefs/kevaso-provider-juicefs-linux-amd64") || !strings.Contains(out, "juicefsBinary") {
+		t.Errorf("filled:\n%s", out)
+	}
+}

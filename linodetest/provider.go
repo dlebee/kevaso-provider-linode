@@ -23,8 +23,8 @@ const ServePort = 8099
 // the hosts can fetch them, its secret in kevaso-system, then kvo apply -f of its repo's
 // provider.yaml with the URLs and sha256s filled in.
 type Provider struct {
-	// Manifest is the provider repo's provider.yaml: its sources' URLs start with BASE_URL/ and
-	// their sha256 is a placeholder. Only the linux/amd64 sources are kept (the Linodes'); the
+	// Manifest is the provider repo's provider.yaml (its first document): its sources' URLs are
+	// a BASE_URL placeholder (BASE_URL, @BASE_URL@) and a file name, their sha256 a placeholder. Only the linux/amd64 sources are kept (the Linodes'); the
 	// others are left out.
 	Manifest string
 	Binary   string            // its linux/amd64 build (Kit.Build), served under each source's file name
@@ -94,7 +94,8 @@ type Manifest struct {
 	doc        map[string]any
 }
 
-// ParseManifest reads a provider.yaml whose sources' URLs start with BASE_URL/.
+// ParseManifest reads the Provider of a provider.yaml (its first document) whose sources' URLs
+// are a BASE_URL placeholder and a file name.
 func ParseManifest(raw []byte) (*Manifest, error) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
@@ -111,10 +112,10 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 	seen := map[string]bool{}
 	for _, e := range amd64Sources(spec) {
 		u, _ := e["url"].(string)
-		if !strings.HasPrefix(u, "BASE_URL/") {
-			return nil, fmt.Errorf("source %q doesn't start with BASE_URL/", u)
+		if !strings.Contains(u, "BASE_URL") {
+			return nil, fmt.Errorf("source %q has no BASE_URL placeholder", u)
 		}
-		if f := strings.TrimPrefix(u, "BASE_URL/"); !seen[f] {
+		if f := path.Base(u); !seen[f] {
 			seen[f] = true
 			m.Files = append(m.Files, f)
 		}
@@ -125,7 +126,7 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 	return m, nil
 }
 
-// Fill is the manifest with each side's sources the linux/amd64 one alone, fetched under base
+// Fill is the Provider with each side's sources the linux/amd64 one alone, fetched under base
 // with sha256 sum, and spec.config replaced by config (left out when nil).
 func (m *Manifest) Fill(base, sum string, config map[string]string) (string, error) {
 	spec := m.doc["spec"].(map[string]any)
@@ -137,7 +138,7 @@ func (m *Manifest) Fill(base, sum string, config map[string]string) (string, err
 		var kept []any
 		for _, e := range amd64Sources(map[string]any{side: s}) {
 			u, _ := e["url"].(string)
-			kept = append(kept, map[string]any{"os": "linux", "arch": "amd64", "url": base + "/" + strings.TrimPrefix(u, "BASE_URL/"), "sha256": sum})
+			kept = append(kept, map[string]any{"os": "linux", "arch": "amd64", "url": base + "/" + path.Base(u), "sha256": sum})
 		}
 		if len(kept) == 0 {
 			return "", fmt.Errorf("%s has no linux/amd64 source", side)
@@ -180,14 +181,14 @@ func (b *Bed) ServeBuild(m Machine, name, bin string, files []string) string {
 		b.T.Fatal(err)
 	}
 	defer f.Close()
-	first := path.Base(files[0])
+	first := files[0]
 	cp := b.SSHCmd(ctx, m, fmt.Sprintf("install -d -m 755 %s && cat > %s/%s && chmod 644 %s/%s", dir, dir, first, dir, first))
 	cp.Stdin = f
 	if out, err := cp.CombinedOutput(); err != nil {
 		b.T.Fatalf("copy %s to %s: %v\n%s", name, m.Public, err, out)
 	}
 	for _, fn := range files[1:] {
-		if out, err := b.SSH(ctx, m, fmt.Sprintf("cp %s/%s %s/%s", dir, first, dir, path.Base(fn))); err != nil {
+		if out, err := b.SSH(ctx, m, fmt.Sprintf("cp %s/%s %s/%s", dir, first, dir, fn)); err != nil {
 			b.T.Fatalf("serve %s: %v\n%s", fn, err, out)
 		}
 	}
