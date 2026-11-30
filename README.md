@@ -47,7 +47,8 @@ type is refused), the throttle the last one set.
 ## Addresses
 
 The provider never sets a host's `internalIP` or `externalIP`: the operator declares them when
-adding the host (`kvoadm host add root@PUBLIC --external-ip PUBLIC`, or `--internal-ip`). From the
+installing it (`kvoadm worker install --host root@PUBLIC --kevasod PATH --external-ip PUBLIC`, or
+`--internal-ip`; `kvoadm system install` and `system add` take the same two). From the
 Linode's own record (`ipv4` in the Linode API) it reads only:
 
 | Linode has | Provider reports | Host's internal IP | Host's external IP |
