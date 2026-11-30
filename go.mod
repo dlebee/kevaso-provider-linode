@@ -11,8 +11,8 @@ require (
 	go.yaml.in/yaml/v3 v3.0.4
 	golang.org/x/crypto v0.58.0
 	google.golang.org/protobuf v1.36.12
-	kevaso.com/core/api v0.0.0-00010101000000-000000000000
-	kevaso.com/core/sdk v0.0.0-20261127092017-e1a1ac5a667b
+	kevaso.com/core/api v0.0.0-20261130041003-d1477954a96d
+	kevaso.com/core/sdk v0.0.0-20261130041003-d1477954a96d
 )
 
 require (
@@ -43,8 +43,3 @@ require (
 	google.golang.org/grpc v1.85.0 // indirect
 	gopkg.in/ini.v1 v1.67.2 // indirect
 )
-
-// Core's provider SDK isn't pushed yet: these point at a local checkout of it (temporary).
-replace kevaso.com/core/sdk => /private/tmp/claude-501/-Users-gluwadl-ai-sandbox-project-kevaso-core--claude-worktrees-release-pipeline-68bab1/1992324a-3b75-42d8-a89f-f620aca000d1/scratchpad/prov/sdk
-
-replace kevaso.com/core/api => /private/tmp/claude-501/-Users-gluwadl-ai-sandbox-project-kevaso-core--claude-worktrees-release-pipeline-68bab1/1992324a-3b75-42d8-a89f-f620aca000d1/scratchpad/prov/api
