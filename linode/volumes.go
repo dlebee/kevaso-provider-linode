@@ -300,6 +300,38 @@ func (p *Provider) GetVolume(ctx context.Context, ref ksi.VolumeRef) (ksi.Volume
 	return ksi.VolumeStatus{Handle: ref.Handle, Region: v.Region, SizeBytes: int64(v.Size) << 30}, nil
 }
 
+// ExpandVolume implements ksi.Controller: the Linode volume the handle names, resized to at least
+// sizeBytes (whole GiB, Linode's minimum at least), attached or not. Linode only grows a volume,
+// so it never shrinks; nothing is made (gone, or not this volume's: NotFound). A resize Linode is
+// still doing answers ErrInProgress, and so does the call that starts one: the next answers once
+// Linode has it active at its new size. NodeExpansion is true: the ext4 on it is Kevaso's, and the
+// host it is attached to grows it.
+func (p *Provider) ExpandVolume(ctx context.Context, ref ksi.VolumeRef, sizeBytes int64) (ksi.ExpandStatus, error) {
+	ctx, cancel := p.bound(ctx)
+	defer cancel()
+	if ref.Class != ClassBlock {
+		return ksi.ExpandStatus{}, fmt.Errorf("storage class %s: %w", ref.Class, driver.ErrUnsupported)
+	}
+	v, id, err := p.owned(ctx, ref.Handle)
+	if errors.Is(err, ErrNotThisVolume) {
+		return ksi.ExpandStatus{}, fmt.Errorf("%w: %w", driver.ErrNotFound, err)
+	}
+	if err != nil {
+		return ksi.ExpandStatus{}, err
+	}
+	if v.Status == linodego.VolumeResizing {
+		return ksi.ExpandStatus{}, fmt.Errorf("volume %s is being resized (%d GiB now): %w", v.Label, v.Size, driver.ErrInProgress)
+	}
+	want := gib(sizeBytes)
+	if v.Size >= want {
+		return ksi.ExpandStatus{SizeBytes: int64(v.Size) << 30, NodeExpansion: true}, nil
+	}
+	if err := p.API.ResizeVolume(ctx, id, want); err != nil {
+		return ksi.ExpandStatus{}, apiErr(fmt.Sprintf("resize volume %s to %d GiB", v.Label, want), err)
+	}
+	return ksi.ExpandStatus{}, fmt.Errorf("volume %s: growing from %d to %d GiB: %w", v.Label, v.Size, want, driver.ErrInProgress)
+}
+
 // DeleteVolume implements ksi.Controller: only a Linode volume that carries the handle's
 // identity tag is deleted; one that doesn't is refused, and left as it is.
 func (p *Provider) DeleteVolume(ctx context.Context, ref ksi.VolumeRef) error {
