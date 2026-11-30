@@ -26,6 +26,11 @@ var (
 	newKit     = linodetest.NewKit
 	lookup     = linodetest.Lookup
 	eventually = linodetest.Eventually
+
+	initArgs            = linodetest.InitArgs
+	systemInstallArgs   = linodetest.SystemInstallArgs
+	workerInstallArgs   = linodetest.WorkerInstallArgs
+	controlPlaneAddArgs = linodetest.ControlPlaneAddArgs
 )
 
 func decodeList[T any](out string) ([]T, error) { return linodetest.DecodeList[T](out) }

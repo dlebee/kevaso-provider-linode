@@ -130,15 +130,16 @@ func TestLinode(t *testing.T) {
 		}
 		for _, args := range [][]string{{"get", "hosts", "-o", "yaml"}, {"get", "silos", "-A", "-o", "yaml"}, {"get", "ips", "-A", "-o", "yaml"}} {
 			c := exec.CommandContext(dctx, kvo, args...)
-			c.Env = cl.Env // the admin's, once kvoadm init ran
+			c.Env = cl.Env // the admin's, once kvoadm system install ran
 			out, _ := c.CombinedOutput()
 			t.Logf("── kvo %s ──\n%s", strings.Join(args, " "), out)
 		}
 	})
 
-	// 2. The cluster: kvoadm init, two workers with docker.
-	out := must("", kvoadm, append([]string{"init", "root@" + cp.Public, "--external-ip", cp.Public, "--kevasod", kevasod, "--name", "cp", "--cluster", "e2e",
-		"--api-server", "https://" + cp.Public + ":6443"}, ssh...)...)
+	// 2. The cluster: kvoadm init and system install, two workers with docker.
+	must("", kvoadm, initArgs(b.Key, "e2e")...)
+	out := must("", kvoadm, append(systemInstallArgs("root@"+cp.Public, "--external-ip", cp.Public, "--kevasod", kevasod, "--name", "cp",
+		"--api-server", "https://"+cp.Public+":6443"), ssh...)...)
 	if !regexp.MustCompile(`KVR1-`).MatchString(out) {
 		t.Fatalf("no recovery key printed:\n%s", out)
 	}
@@ -146,8 +147,8 @@ func TestLinode(t *testing.T) {
 		name string
 		m    machine
 	}{{"w1", w1}, {"w2", w2}} {
-		t.Log(must("", kvoadm, append([]string{"host", "add", "root@" + w.m.Public, "--external-ip", w.m.Public, "--kevasod", kevasod, "--name", w.name,
-			"--install", "worker", "--runtime", "docker", "--region", b.Region}, ssh...)...))
+		t.Log(must("", kvoadm, append(workerInstallArgs("root@"+w.m.Public, "--external-ip", w.m.Public, "--kevasod", kevasod, "--name", w.name,
+			"--runtime", "docker", "--region", b.Region), ssh...)...))
 	}
 
 	// 3. The plugin: controller side on the control plane (with the token), node side on the workers.

@@ -229,18 +229,19 @@ func haLight(t *testing.T, ctx context.Context, b *bed, k *kit, kevasod string) 
 	c, ms, ssh := h.c, h.ms, b.SSHFlags()
 
 	// 7. Started on SQLite, with objects and a worker, then switched to etcd.
-	t.Log(redact(c.MustKvoadm(append([]string{"init", "root@" + ms["m1"].Public, "--external-ip", ms["m1"].Public, "--kevasod", kevasod, "--name", "m1", "--cluster", "mig",
-		"--api-server", "https://" + ms["m1"].Public + ":6443"}, ssh...)...)))
+	c.MustKvoadm(initArgs(b.Key, "mig")...)
+	t.Log(redact(c.MustKvoadm(append(systemInstallArgs("root@"+ms["m1"].Public, "--external-ip", ms["m1"].Public, "--kevasod", kevasod, "--name", "m1",
+		"--api-server", "https://"+ms["m1"].Public+":6443"), ssh...)...)))
 	if cp := h.hosts()["m1"].Status.ControlPlane; cp == nil || cp.Store != "sqlite" {
 		t.Fatalf("m1's store: %+v", cp)
 	}
-	t.Log(c.MustKvoadm(append([]string{"host", "add", "root@" + ms["mw"].Public, "--external-ip", ms["mw"].Public, "--kevasod", kevasod, "--name", "mw",
-		"--install", "worker", "--runtime", "docker", "--region", b.Region}, ssh...)...))
+	t.Log(c.MustKvoadm(append(workerInstallArgs("root@"+ms["mw"].Public, "--external-ip", ms["mw"].Public, "--kevasod", kevasod, "--name", "mw",
+		"--runtime", "docker", "--region", b.Region), ssh...)...))
 	c.MustKvo("apiVersion: kevaso/v1\nkind: Namespace\nmetadata: { name: mig }\n---\n"+h.silo("keep")+"---\n"+h.silo("gone"), "apply", "-f", "-")
 	c.MustKvo("a value kept across the move", "create", "secret", "s1", "-n", "mig", "--from-file", "token=-")
 	h.running("keep", 8*time.Minute)
 	h.running("gone", 3*time.Minute)
-	if out, err := c.Kvoadm(append([]string{"host", "add", "root@" + ms["m2"].Public, "--external-ip", ms["m2"].Public, "--kevasod", kevasod, "--name", "m2", "--install", "control-plane"}, ssh...)...); err == nil || !strings.Contains(out, "kvoadm store migrate") {
+	if out, err := c.Kvoadm(append(controlPlaneAddArgs("root@"+ms["m2"].Public, "--external-ip", ms["m2"].Public, "--kevasod", kevasod, "--name", "m2"), ssh...)...); err == nil || !strings.Contains(out, "kvoadm store migrate") {
 		t.Fatalf("host add --install control-plane on SQLite: want a refusal naming store migrate, got %v\n%s", err, out)
 	}
 	before := h.objects()
@@ -279,8 +280,8 @@ func haLight(t *testing.T, ctx context.Context, b *bed, k *kit, kevasod string) 
 	t.Logf("step 7: all %d objects kept with their UIDs, the secret opens, mw's agent re-listed by itself (fresh started, gone removed)", len(after))
 
 	// 4. Two system nodes and a light one.
-	t.Log(c.MustKvoadm(append([]string{"host", "add", "root@" + ms["m2"].Public, "--external-ip", ms["m2"].Public, "--kevasod", kevasod, "--name", "m2", "--install", "control-plane"}, ssh...)...))
-	t.Log(c.MustKvoadm(append([]string{"host", "add", "root@" + ms["light"].Public, "--external-ip", ms["light"].Public, "--kevasod", kevasod, "--name", "light", "--install", "control-plane", "--state-only"}, ssh...)...))
+	t.Log(c.MustKvoadm(append(controlPlaneAddArgs("root@"+ms["m2"].Public, "--external-ip", ms["m2"].Public, "--kevasod", kevasod, "--name", "m2"), ssh...)...))
+	t.Log(c.MustKvoadm(append(controlPlaneAddArgs("root@"+ms["light"].Public, "--external-ip", ms["light"].Public, "--kevasod", kevasod, "--name", "light", "--state-only"), ssh...)...))
 	eventually(t, "three voters", 3*time.Minute, func() (bool, string) {
 		hs, err := c.Hosts()
 		if err != nil {
