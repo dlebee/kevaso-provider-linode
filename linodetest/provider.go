@@ -180,7 +180,7 @@ func (b *Bed) ServeBuild(m Machine, name, bin string, files []string) string {
 	if err != nil {
 		b.T.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	first := files[0]
 	cp := b.SSHCmd(ctx, m, fmt.Sprintf("install -d -m 755 %s && cat > %s/%s && chmod 644 %s/%s", dir, dir, first, dir, first))
 	cp.Stdin = f
@@ -277,7 +277,7 @@ func fileSHA256(b *Bed, p string) string {
 	if err != nil {
 		b.T.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		b.T.Fatal(err)

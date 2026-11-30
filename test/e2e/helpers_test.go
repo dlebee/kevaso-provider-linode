@@ -64,7 +64,7 @@ func TestLeftovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("instances, volumes, NodeBalancers, domains, firewalls, VPCs labelled kvt-/kevaso-e2e-: %d %v", len(left), left)
+	t.Logf("instances, volumes, NodeBalancers, domains, firewalls, VPCs, buckets, Object Storage keys labelled kvt-/kevaso-e2e-: %d %v", len(left), left)
 	t.Logf("reserved IPv4 addresses in the account: %d", reserved)
 	extras, others, err := b.Extras(ctx)
 	if err != nil {

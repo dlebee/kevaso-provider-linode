@@ -371,6 +371,8 @@ type Resources struct {
 	Domains       []linodego.Domain
 	Firewalls     []linodego.Firewall
 	VPCs          []linodego.VPC
+	Buckets       []linodego.ObjectStorageBucket
+	Keys          []linodego.ObjectStorageKey
 }
 
 // Lines says what r holds, one "kind label" per resource.
@@ -394,12 +396,18 @@ func (r Resources) Lines() []string {
 	for _, v := range r.VPCs {
 		out = append(out, "VPC "+v.Label)
 	}
+	for _, bk := range r.Buckets {
+		out = append(out, fmt.Sprintf("bucket %s (%s, %d objects)", bk.Label, bk.Region, bk.Objects))
+	}
+	for _, k := range r.Keys {
+		out = append(out, "Object Storage key "+k.Label)
+	}
 	return out
 }
 
 // Owned lists the account's resources that owns says are the test's: Linodes, volumes,
 // NodeBalancers, domains (a domain by its first label, the zone being TAG.kevaso.com),
-// firewalls and VPCs.
+// firewalls, VPCs, Object Storage buckets and keys.
 func (b *Bed) Owned(ctx context.Context, owns func(label string, tags []string) bool) (ins []linodego.Instance,
 	vols []linodego.Volume, nbs []linodego.NodeBalancer, ds []linodego.Domain, err error) {
 	r, err := b.OwnedAll(ctx, owns)
@@ -461,6 +469,22 @@ func (b *Bed) OwnedAll(ctx context.Context, owns func(label string, tags []strin
 			}
 		}
 	}
+	// Buckets and keys have no tags either: by label only (objstore.go). The token may lack the
+	// scope, or the account Object Storage: then there are none of the test's.
+	if bks, e := b.API.ListObjectStorageBuckets(ctx, nil); e == nil {
+		for _, bk := range bks {
+			if owns(bk.Label, nil) {
+				r.Buckets = append(r.Buckets, bk)
+			}
+		}
+	}
+	if ks, e := b.API.ListObjectStorageKeys(ctx, nil); e == nil {
+		for _, k := range ks {
+			if owns(k.Label, nil) {
+				r.Keys = append(r.Keys, k)
+			}
+		}
+	}
 	return r, nil
 }
 
@@ -510,6 +534,18 @@ func (b *Bed) Delete(ctx context.Context, owns func(string, []string) bool) (fou
 	for _, f := range r.Firewalls {
 		found = append(found, "firewall "+f.Label)
 		_ = b.API.DeleteFirewall(ctx, f.ID) // its devices go with it
+	}
+	for _, k := range r.Keys {
+		found = append(found, "Object Storage key "+k.Label)
+		_ = b.API.DeleteObjectStorageKey(ctx, k.ID)
+	}
+	for _, bk := range r.Buckets { // emptied first: Linode refuses a bucket with objects
+		found = append(found, fmt.Sprintf("bucket %s (%d objects)", bk.Label, bk.Objects))
+		if err := b.emptyBucket(ctx, bk.Region, bk.Label); err != nil {
+			found = append(found, "emptying "+bk.Label+": "+err.Error())
+			continue
+		}
+		_ = b.API.DeleteObjectStorageBucket(ctx, bk.Region, bk.Label)
 	}
 	if len(ins) == 0 { // a VPC goes once no Linode of the run is on its subnets
 		for _, v := range r.VPCs {
@@ -623,7 +659,7 @@ func Lookup(ctx context.Context, name string) ([]string, error) {
 }
 
 // SweepFamily deletes what runs of a family that died left behind: every Linode, volume,
-// NodeBalancer and domain labelled prefix… (a family prefix such as kvt-wk- or kvt-ha-, or one
+// NodeBalancer, domain, firewall, VPC, bucket and key labelled prefix… (a family prefix such as kvt-wk- or kvt-ha-, or one
 // run's tag plus a dash) and, where tagged, carrying the family's or a run's tag (familyOwns).
 // Nothing else in the account is touched. Each provider's TestSweep calls it:
 //
