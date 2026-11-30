@@ -1,7 +1,7 @@
 //go:build e2e
 
 // TestProvider is the provider's own features under core's sealed model, on real Linodes, as far as
-// the token's scopes go: a control plane and two docker workers, the plugin installed with kvoadm,
+// the token's scopes go: a control plane and two docker workers, the provider applied with kvo (a Provider),
 // then
 //
 //   - addresses: each worker's externalIP as declared, its internal IP the Linode's private
@@ -71,18 +71,7 @@ func TestProvider(t *testing.T) {
 			"--runtime", "docker", "--region", b.Region, "--label", "kvt/host="+w), h.ssh...)...))
 	}
 	labelPrefix := b.Tag + "-"
-	cfgFile := filepath.Join(t.TempDir(), "linode.json")
-	_ = os.WriteFile(cfgFile, []byte(fmt.Sprintf(`{"tags": [%q], "labelPrefix": %q}`, b.Tag, labelPrefix)), 0o644)
-	h.c.MustKvo("", "create", "clustersecret", "linode", "--from-file", "token="+tokenFile)
-	h.c.MustKvo(grantClusterSecrets("linode", "linode"), "apply", "-f", "-")
-	t.Log(h.mustKvoadm("", append([]string{"plugin", "install", "root@" + cp.Public, "--name", "linode", "--binary", plugin, "--manifest", manifestFile(t),
-		"--cluster-secret", "linode", "--config", cfgFile}, h.ssh...)...))
-	nodeCfg := filepath.Join(t.TempDir(), "node.json")
-	_ = os.WriteFile(nodeCfg, []byte(fmt.Sprintf(`{"region": %q}`, b.Region)), 0o644)
-	for _, w := range []string{"w1", "w2"} {
-		t.Log(h.mustKvoadm("", append([]string{"plugin", "install", "root@" + h.ms[w].Public, "--name", "linode", "--binary", plugin, "--manifest", manifestFile(t),
-			"--side", "node", "--config", nodeCfg}, h.ssh...)...))
-	}
+	installLinode(t, b, h.c.Kvo, plugin, cp, "w1", "w2")
 
 	t.Run("addresses", func(t *testing.T) { pfAddresses(t, h) })
 	t.Run("volumes", func(t *testing.T) { pfVolumes(t, h, labelPrefix) })

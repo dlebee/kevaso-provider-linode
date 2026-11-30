@@ -76,13 +76,33 @@ func TestLeftovers(t *testing.T) {
 	}
 }
 
-// manifestFile is the plugin's manifest (kvoadm plugin install --manifest): where its volumes'
-// devices are, which kevasod checks its answers against (core's K-038).
-func manifestFile(t *testing.T) string {
+// repoFile is a file of this repository, from test/e2e.
+func repoFile(t *testing.T, name string) string {
 	t.Helper()
-	p, err := filepath.Abs(filepath.Join("..", "..", "kevaso-plugin.json"))
+	p, err := filepath.Abs(filepath.Join("..", "..", name))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// installLinode installs this repo's provider the way a cluster admin does: the token as the
+// Secret linode in kevaso-system (by path: never read here), then kvo apply -f of provider.yaml
+// with binary served from serve (the system node), its config the run's tags, label prefix and
+// region; then the block StorageClass, linode-block (examples/storageclass.yaml). It waits until
+// the node side is Registered on each of workers and the controller side is active.
+func installLinode(t *testing.T, b *bed, kvo func(stdin string, args ...string) (string, error), binary string, serve machine, workers ...string) {
+	t.Helper()
+	b.InstallProvider(kvo, linodetest.Provider{
+		Manifest:    repoFile(t, "provider.yaml"),
+		Binary:      binary,
+		Config:      map[string]string{"tags": b.Tag, "labelPrefix": b.Tag + "-", "region": b.Region},
+		Secret:      "linode",
+		SecretFiles: map[string]string{"token": os.Getenv("KEVASO_LINODE_TOKEN_FILE")},
+		Serve:       serve,
+		Workers:     workers,
+	})
+	if out, err := kvo("", "apply", "-f", repoFile(t, filepath.Join("examples", "storageclass.yaml"))); err != nil {
+		t.Fatalf("kvo apply -f examples/storageclass.yaml: %v\n%s", err, out)
+	}
 }
