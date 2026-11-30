@@ -118,11 +118,14 @@ func (c *fleet) operator(t *testing.T) {
 		}
 		return n == 2, strings.Join(seen, " ")
 	})
-	if out := c.mustKvo(t, "get", "leaderleases", "-n", ns); !strings.Contains(out, "sessions-controller") {
-		t.Fatalf("no LeaderLease of the controller's:\n%s", out)
-	} else {
-		t.Logf("the controller runs, two copies pulled from the test's registry; its lease:\n%s", out)
-	}
+	// A Running silo's controller takes its lease a moment later.
+	var lease string
+	c.eventually(t, "the controller's LeaderLease", 2*time.Minute, func() (bool, string) {
+		out, err := c.kvoe("get", "leaderleases", "-n", ns)
+		lease = out
+		return err == nil && strings.Contains(out, "sessions-controller"), firstLine(out)
+	})
+	t.Logf("the controller runs, two copies pulled from the test's registry; its lease:\n%s", lease)
 
 	// A Session gets its silo and a status.
 	c.apply(t, `apiVersion: example.dev/v1
