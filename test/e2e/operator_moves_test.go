@@ -9,6 +9,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -17,66 +19,110 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
+	v1 "kevaso.com/core/api/v1"
+	"kevaso.com/core/testbed/registry"
 )
 
-// ── 4. Plugin operators ────────────────────────────────────────────────────────────────────────
+// ── 4. Operators ───────────────────────────────────────────────────────────────────────────────
 
+const operatorPkg = "kevaso.com/core/examples/operator-session/cmd/kevaso-operator-session"
+
+// operator installs core's example operator as a cluster admin does, with kvo only: its kinds,
+// and its controller as a SiloSet of two docker silos under its own service account. The
+// controller's image is built here and pushed to a registry in this process (testbed/registry);
+// each worker reaches it on its own 127.0.0.1:5000 through a reverse SSH tunnel, and the SiloSet
+// pulls it with a pull secret.
 func (c *fleet) operator(t *testing.T) {
-	// Core's example package, wherever the workspace has core (a sibling checkout or a worktree).
-	// Its root holds no Go files, so its command is listed and the package is two folders up.
-	dir, err := exec.CommandContext(c.ctx, "go", "list", "-f", "{{.Dir}}", "kevaso.com/core/examples/operator-session/cmd/kevaso-operator-session").Output()
+	const ns, pullSecret = "sessions-system", "test-registry"
+	// Core's example, wherever the workspace has core. Its root holds no Go files, so its command
+	// is listed and the example's folder is two up.
+	dir, err := exec.CommandContext(c.ctx, "go", "list", "-f", "{{.Dir}}", operatorPkg).Output()
 	if err != nil {
 		t.Fatalf("go list the operator-session example: %v", err)
 	}
-	pkg := filepath.Dir(filepath.Dir(strings.TrimSpace(string(dir))))
-	// On a reused cluster an earlier run may have left the plugin installed (or half: its
-	// controller never started); installing again takes over its own objects.
-	if out, _ := c.sh("", c.kvoadm, "plugin", "list"); strings.Contains(out, "sessions") {
-		t.Logf("sessions is already installed (an earlier run):\n%s", out)
+	ex := filepath.Dir(filepath.Dir(strings.TrimSpace(string(dir))))
+	read := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(ex, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	// On a reused cluster an earlier run may have left its session behind.
+	if _, err := c.kvoe("get", "sessions"); err == nil {
 		c.fresh(t, "session", "dev")
 		c.fresh(t, "sessiontemplate", "py")
 	}
-	bin := build(t, c.ctx, t.TempDir(), "kevaso-operator-session", "kevaso.com/core/examples/operator-session/cmd/kevaso-operator-session", true)
-	out := c.must(t, "", c.kvoadm, append([]string{"plugin", "install", "root@" + c.cp.Public, "--package", pkg, "--binary", bin,
-		"--api-server", "https://" + c.cp.Public + ":6443", "--yes"}, c.ssh...)...)
-	t.Logf("kvoadm plugin install --package:\n%s", out)
-	for _, w := range []string{"sessions", "kevaso-system/plugin-sessions", "silos"} {
-		if !strings.Contains(out, w) {
-			t.Fatalf("the install summary doesn't show %q", w)
-		}
-	}
-	const unit = "kevaso-plugin-sessions.service"
-	if out, err := c.b.SSH(c.ctx, c.cp, "systemctl is-active "+unit); err != nil || strings.TrimSpace(out) != "active" {
-		t.Fatalf("%s: %s %v", unit, out, err)
-	}
 
-	// Sandboxed as declared: a dynamic user, no capabilities, no new privileges, the file
-	// system read-only but for its state, and its credentials through systemd only.
-	props, _ := c.b.SSH(c.ctx, c.cp, "systemctl show "+unit+" -p DynamicUser -p NoNewPrivileges -p ProtectSystem -p ProtectHome -p PrivateTmp "+
-		"-p PrivateDevices -p CapabilityBoundingSet -p RestrictNamespaces -p MemoryDenyWriteExecute -p StateDirectory -p MainPID; systemctl cat "+unit+" | grep LoadCredential")
-	for _, w := range []string{"DynamicUser=yes", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes",
-		"PrivateDevices=yes", "CapabilityBoundingSet=\n", "MemoryDenyWriteExecute=yes", "StateDirectory=kevaso-plugin-sessions", "LoadCredential=token.json:/etc/kevaso/plugins/sessions/token.json"} {
-		if !strings.Contains(props+"\n", w) {
-			t.Fatalf("%s: no %q in\n%s", unit, w, props)
+	// The image, in a registry only this test can push to, reached by w1 and w2 on loopback.
+	reg := registry.Start(t)
+	prog, err := os.ReadFile(build(t, c.ctx, t.TempDir(), "kevaso-operator-session", operatorPkg, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := registry.Image("kevaso-operator-session", prog, "amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := reg.Push("kevaso-operator-session", "e2e", img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := registry.Remote + "/kevaso-operator-session@" + digest
+	for _, m := range []machine{c.w1, c.w2} {
+		reg.Tunnel(t, c.b.SSHClient(t, m))
+	}
+	t.Logf("pushed %s; w1 and w2 reach the registry on their %s", ref, registry.Remote)
+
+	// Its pull secret, in the controller's namespace; the password goes by file, never in YAML.
+	// An earlier run's is another registry's: it goes first.
+	c.must(t, "apiVersion: kevaso/v1\nkind: Namespace\nmetadata: { name: "+ns+" }\n", c.kvo, "apply", "-f", "-")
+	_, _ = c.kvoe("delete", "secret", pullSecret, "-n", ns)
+	sec := reg.Secret(ns, pullSecret)
+	pw := filepath.Join(t.TempDir(), "pw")
+	if err := os.WriteFile(pw, sec.Spec.Data[v1.PasswordKey], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.mustKvo(t, "create", "secret", pullSecret, "-n", ns, "--type", "registry", "--server", sec.Spec.Server,
+		"--username", sec.Spec.Username, "--from-file", v1.PasswordKey+"="+pw)
+
+	// Its kinds, then the controller: operator.yaml with the image named and pulled with the secret.
+	kinds := read("kinds.yaml") + "\n---\n" + read("policies.yaml")
+	c.must(t, kinds, c.kvo, "apply", "-f", "-")
+	op := read("operator.yaml")
+	const image = "      image: IMAGE\n"
+	if strings.Count(op, image) != 1 {
+		t.Fatalf("operator.yaml has no single %q to fill in:\n%s", image, op)
+	}
+	op = strings.Replace(op, image, "      image: "+ref+"\n      pull: { secrets: ["+pullSecret+"] }\n", 1)
+	c.must(t, op, c.kvo, "apply", "-f", "-")
+	controllers := func() ([]haSilo, string) {
+		out, err := c.kvoe("get", "silos", "-n", ns, "-o", "json")
+		l, derr := decodeList[haSilo](out)
+		if err != nil || derr != nil {
+			return nil, firstLine(out)
 		}
+		return l, ""
 	}
-	pid := ""
-	for _, l := range strings.Split(props, "\n") {
-		if v, ok := strings.CutPrefix(l, "MainPID="); ok {
-			pid = strings.TrimSpace(v)
+	c.eventually(t, "the controller's two silos Running", 10*time.Minute, func() (bool, string) {
+		l, why := controllers()
+		n, seen := 0, []string{why}
+		for _, s := range l {
+			seen = append(seen, s.Metadata.Name+"="+s.Status.Phase+"@"+s.Status.Host)
+			if s.Status.Phase == "Running" {
+				n++
+			}
 		}
+		return n == 2, strings.Join(seen, " ")
+	})
+	if out := c.mustKvo(t, "get", "leaderleases", "-n", ns); !strings.Contains(out, "sessions-controller") {
+		t.Fatalf("no LeaderLease of the controller's:\n%s", out)
+	} else {
+		t.Logf("the controller runs, two copies pulled from the test's registry; its lease:\n%s", out)
 	}
-	st, _ := c.b.SSH(c.ctx, c.cp, "grep -E '^(Uid|NoNewPrivs|CapEff|CapPrm):' /proc/"+pid+"/status; tr '\\0' '\\n' < /proc/"+pid+"/environ | grep -c -i token; "+
-		"nsenter -t "+pid+" -m sh -c 'touch /etc/kevaso-x 2>&1; touch /usr/local/bin/x 2>&1; ls /root 2>&1' || true")
-	for _, w := range []string{"NoNewPrivs:\t1", "CapEff:\t0000000000000000", "CapPrm:\t0000000000000000"} {
-		if !strings.Contains(st, w) {
-			t.Fatalf("controller process %s: no %q in\n%s", pid, w, st)
-		}
-	}
-	if strings.Contains(st, "Uid:\t0\t") || !strings.Contains(st, "Read-only file system") {
-		t.Fatalf("controller process %s: root, or a writable system:\n%s", pid, st)
-	}
-	t.Logf("the controller runs sandboxed:\n%s\n%s", props, st)
 
 	// A Session gets its silo and a status.
 	c.apply(t, `apiVersion: example.dev/v1
@@ -95,7 +141,7 @@ kind: Session
 metadata: { name: dev }
 spec:
   template: py
-  prompt: prove plugin operators on real hosts
+  prompt: prove operators on real hosts
 `)
 	c.eventually(t, "session dev running with its silo", 6*time.Minute, func() (bool, string) {
 		out, err := c.kvoe("get", "session", "dev", "-o", "json")
@@ -117,21 +163,16 @@ spec:
 	}
 	t.Log("session dev made silo dev-0 and reports it Running")
 
-	// Its token holds its own roles only.
-	tok, err := c.b.SSH(c.ctx, c.cp, "cat /var/lib/private/kevaso-plugin-sessions/token.json 2>/dev/null || cat /etc/kevaso/plugins/sessions/token.json")
-	var tk struct{ Token string }
-	if err != nil || json.Unmarshal([]byte(tok), &tk) != nil || tk.Token == "" {
-		t.Fatal("the controller's token isn't where its unit keeps it")
-	}
-	asPlugin := func(args ...string) (string, error) {
-		out, err := c.cmd("", []string{"KVO_TOKEN=" + tk.Token}, c.kvo, args...).CombinedOutput()
+	// The controller's service account holds its own roles only.
+	tok := strings.TrimSpace(c.mustKvo(t, "create", "token", "sessions-controller", "-n", ns, "--duration", "10m"))
+	asController := func(stdin string, args ...string) (string, error) {
+		out, err := c.cmd(stdin, []string{"KVO_TOKEN=" + tok}, c.kvo, args...).CombinedOutput()
 		return string(out), err
 	}
-	if out, err := asPlugin("get", "sessions", "-n", "e2e"); err != nil {
-		t.Fatalf("as the plugin, its own kind: %v %s", err, out)
-	}
-	if out, err := asPlugin("get", "silos", "-n", "e2e"); err != nil {
-		t.Fatalf("as the plugin, silos: %v %s", err, out)
+	for _, args := range [][]string{{"get", "sessions", "-n", "e2e"}, {"get", "silos", "-n", "e2e"}} {
+		if out, err := asController("", args...); err != nil {
+			t.Fatalf("as the controller, kvo %s: %v %s", strings.Join(args, " "), err, out)
+		}
 	}
 	for _, try := range []struct {
 		stdin string
@@ -141,27 +182,17 @@ spec:
 		{"", []string{"get", "hosts"}},
 		{"", []string{"exec", "silo", "dev-0", "-n", "e2e", "--", "true"}},
 		{"apiVersion: kevaso/v1\nkind: ClusterRoleBinding\nmetadata: { name: escalate }\nroleRef: { kind: ClusterRole, name: cluster-admin }\n" +
-			"subjects: [{ kind: ServiceAccount, name: plugin-sessions, namespace: kevaso-system }]\n", []string{"apply", "-f", "-"}},
+			"subjects: [{ kind: ServiceAccount, name: sessions-controller, namespace: " + ns + " }]\n", []string{"apply", "-f", "-"}},
 	} {
-		x := c.cmd(try.stdin, []string{"KVO_TOKEN=" + tk.Token}, c.kvo, try.args...)
-		out, err := x.CombinedOutput()
-		if err == nil || !strings.Contains(strings.ToLower(string(out)), "forbidden") && !strings.Contains(string(out), "403") {
-			t.Fatalf("as the plugin, kvo %s: allowed or not a refusal: %v %s", strings.Join(try.args, " "), err, out)
+		out, err := asController(try.stdin, try.args...)
+		if err == nil || !strings.Contains(strings.ToLower(out), "forbidden") && !strings.Contains(out, "403") {
+			t.Fatalf("as the controller, kvo %s: allowed or not a refusal: %v %s", strings.Join(try.args, " "), err, out)
 		}
 	}
-	t.Log("the controller's token: its kinds and silos yes; secrets, hosts, exec and making itself cluster-admin refused")
+	t.Log("the controller's service account: its kinds and silos yes; secrets, hosts, exec and making itself cluster-admin refused")
 
-	// kvoadm plugin list shows it running.
-	if out := c.must(t, "", c.kvoadm, "plugin", "list"); !strings.Contains(out, "sessions") || !strings.Contains(out, "running") {
-		t.Fatalf("kvoadm plugin list:\n%s", out)
-	} else {
-		t.Logf("kvoadm plugin list:\n%s", out)
-	}
-
-	// Uninstall: refused while sessions exist; works after; the unit and the kinds go.
-	if out, err := c.sh("", c.kvoadm, append([]string{"plugin", "uninstall", "sessions"}, c.ssh...)...); err == nil || !strings.Contains(out, "still have objects") {
-		t.Fatalf("uninstall with a session left: %v %s", err, out)
-	}
+	// Removal, sessions first (the controller holds their finalizer): the controller's objects,
+	// then its kinds. kvo deletes by kind and name, so each object of the files goes in turn.
 	c.mustKvo(t, "delete", "session", "dev")
 	c.eventually(t, "dev-0 deleted with its session", 3*time.Minute, func() (bool, string) {
 		_, err := c.silo("dev-0")
@@ -169,17 +200,51 @@ spec:
 		return err != nil && serr != nil, fmt.Sprint(err, serr)
 	})
 	c.mustKvo(t, "delete", "sessiontemplate", "py")
-	t.Log(c.must(t, "", c.kvoadm, append([]string{"plugin", "uninstall", "sessions"}, c.ssh...)...))
-	if out, _ := c.b.SSH(c.ctx, c.cp, "systemctl is-active "+unit+"; ls /etc/systemd/system/"+unit+" /etc/kevaso/plugins/sessions 2>&1"); strings.Contains(out, "\nactive") || !strings.Contains(out, "No such file") {
-		t.Fatalf("after uninstall, on the host:\n%s", out)
-	}
-	if out, _ := c.sh("", c.kvoadm, "plugin", "list"); strings.Contains(out, "sessions") {
-		t.Fatalf("still listed:\n%s", out)
-	}
+	c.deleteManifest(t, op)
+	c.eventually(t, "the controller's silos gone", 5*time.Minute, func() (bool, string) {
+		out, err := c.kvoe("get", "silos", "-n", ns, "-o", "json")
+		l, _ := decodeList[haSilo](out)
+		return err != nil || len(l) == 0, firstLine(out)
+	})
+	c.deleteManifest(t, kinds)
 	if out, err := c.kvoe("get", "sessions"); err == nil {
-		t.Fatalf("the Session kind outlived its plugin: %s", out)
+		t.Fatalf("the Session kind outlived its KindDefinition: %s", out)
 	}
-	t.Log("uninstall refused while a session existed; afterwards it removed the unit, the files and the kinds")
+	t.Log("removed: the session and its silo, then the controller, its namespace and its kinds")
+}
+
+// deleteManifest deletes each object of a multi-document manifest by kind and name, last first,
+// a namespace with what is in it.
+func (c *fleet) deleteManifest(t *testing.T, manifest string) {
+	t.Helper()
+	type obj struct{ kind, name, ns string }
+	var objs []obj
+	dec := yaml.NewDecoder(strings.NewReader(manifest))
+	for {
+		var d struct {
+			Kind     string `yaml:"kind"`
+			Metadata struct{ Name, Namespace string }
+		}
+		if err := dec.Decode(&d); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatalf("read the manifest: %v", err)
+		}
+		if d.Kind != "" {
+			objs = append(objs, obj{d.Kind, d.Metadata.Name, d.Metadata.Namespace})
+		}
+	}
+	for i := len(objs) - 1; i >= 0; i-- {
+		o := objs[i]
+		args := []string{"delete", strings.ToLower(o.kind), o.name}
+		if o.ns != "" {
+			args = append(args, "-n", o.ns)
+		}
+		if o.kind == "Namespace" {
+			args = append(args, "--yes")
+		}
+		t.Log(strings.TrimSpace(c.mustKvo(t, args...)))
+	}
 }
 
 // ── 2. Moves ───────────────────────────────────────────────────────────────────────────────────

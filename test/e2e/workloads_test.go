@@ -17,7 +17,8 @@ import (
 
 // TestWorkloads proves, on real Linodes, workload features that were only run in-process before:
 // port leases with the hosts' real nftables (design §7.2d), terminals and files (kvo exec -it,
-// kvo ssh, kvo cp), plugin operators installed over SSH and systemd (ADR 0006), and moves between
+// kvo ssh, kvo cp), an operator installed with kvo (its kinds, and its controller as silos pulling
+// from a registry in the test), and moves between
 // hosts, by hand and on host loss (design §0.3). One cluster serves them all: a control plane
 // and two docker workers. Moves go last: they power a worker off.
 //
