@@ -39,6 +39,7 @@ import (
 
 	"kevaso.com/core/sdk/ksi"
 	"kevaso.com/provider-linode/linode"
+	"kevaso.com/provider-linode/linodetest"
 )
 
 func TestProvider(t *testing.T) {
@@ -438,8 +439,10 @@ func pfRules(t *testing.T, h *ha3) {
 	t.Log("[external] answers from here; [internal] answers from w2 on the private address, not on the public one")
 
 	// Every TCP listener on every machine, from here: only SSH, the API on the control plane, and
-	// the one [external] port answer.
-	allowed := map[string][]string{"cp": {"22", "6443"}, "w1": {"22", "18080"}, "w2": {"22"}}
+	// the one [external] port answer. On the control plane, the test's own HTTP server for the
+	// provider's build answers too (linodetest.ServePort): it isn't Kevaso's, and stays up for any
+	// host that fetches the build later.
+	allowed := map[string][]string{"cp": {"22", "6443", strconv.Itoa(linodetest.ServePort)}, "w1": {"22", "18080"}, "w2": {"22"}}
 	for _, n := range []string{"cp", "w1", "w2"} {
 		m := h.ms[n]
 		out := h.mustSh(t, n, "ss -Hltn | awk '{print $4}'")
