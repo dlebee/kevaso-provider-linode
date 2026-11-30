@@ -176,7 +176,16 @@ func (c *fleet) must(t *testing.T, stdin string, name string, args ...string) st
 }
 
 // inE2E puts -n e2e among kvo's flags: before any "--", after which everything is the command's.
+// Args that already name a namespace (or all of them) are left as they are: kvo takes the last -n.
 func inE2E(args []string) []string {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "-n" || a == "--namespace" || strings.HasPrefix(a, "--namespace=") || a == "-A" || a == "--all-namespaces" {
+			return args
+		}
+	}
 	for i, a := range args {
 		if a == "--" {
 			return append(append(append([]string(nil), args[:i]...), "-n", "e2e"), args[i:]...)
