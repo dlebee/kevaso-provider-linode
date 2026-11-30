@@ -369,9 +369,10 @@ spec:
 	}
 	c.moveBy(t, "roam", roam.Status.Host, other(roam.Status.Host))
 
-	// A silo on a linode-block volume moves within the region, and its file with it.
+	// A silo on a linode-block volume (its claim's, NAME-data) moves within the region, and its
+	// file with it.
 	vol := func(name, policy string) string {
-		return fmt.Sprintf(`apiVersion: kevaso/v1
+		return claimYAML("", name+"-data", "10Gi") + "---\n" + fmt.Sprintf(`apiVersion: kevaso/v1
 kind: Silo
 metadata: { name: %s }
 spec:
@@ -382,8 +383,8 @@ spec:
   resources: { memory: 64Mi }
   availability: { %s }
   volumes:
-    - { name: data, class: linode-block, size: 10Gi, mountPath: /data }
-`, name, pyImage, policy)
+    - { name: data, claim: %s-data, mountPath: /data }
+`, name, pyImage, policy, name)
 	}
 	// A container moves only as a fresh copy (onHostLoss: Recreate, kvo move --recreate). The
 	// linode-block volume still follows, so the file on it is kept. keep has no Stop opt-in, so a
@@ -491,7 +492,22 @@ spec:
 	for _, name := range []string{"roam", "keep", "ha"} {
 		c.mustKvo(t, "delete", "silo", name)
 	}
-	c.eventually(t, "the volumes deleted with their silos", 6*time.Minute, func() (bool, string) {
+	// The volumes are their claims': deleted silos let go of them (detached), and deleting the
+	// claims, then their Released Volumes (Retain), deletes them at Linode.
+	c.eventually(t, "keep and ha gone, their claims' volumes detached", 6*time.Minute, func() (bool, string) {
+		_, e1 := c.kvoe("get", "silo", "keep")
+		_, e2 := c.kvoe("get", "silo", "ha")
+		vols, _ := c.b.API.ListVolumes(c.ctx, nil)
+		var attached []string
+		for _, v := range vols {
+			if c.b.RunOwns(v.Label, v.Tags) && v.LinodeID != nil {
+				attached = append(attached, v.Label)
+			}
+		}
+		return e1 != nil && e2 != nil && len(attached) == 0, fmt.Sprintf("keep err=%v ha err=%v attached=%v", e1, e2, attached)
+	})
+	dropClaims(t, func(args ...string) (string, error) { return c.sh("", c.kvo, args...) }, "e2e", "keep-data", "ha-data")
+	c.eventually(t, "the claims' volumes deleted with their Volumes", 6*time.Minute, func() (bool, string) {
 		var left []string
 		for _, l := range c.b.Remaining(c.ctx) {
 			if strings.HasPrefix(l, "volume ") {

@@ -246,6 +246,7 @@ spec:
 kind: Namespace
 metadata: { name: e2e }
 ---
+`+claimYAML("e2e", "site", "10Gi")+`---
 apiVersion: kevaso/v1
 kind: Silo
 metadata: { name: web, namespace: e2e }
@@ -254,7 +255,7 @@ spec:
   container: { image: docker.io/library/nginx:1.27 }
   resources: { cpu: 1, memory: 256Mi }
   volumes:
-    - { name: site, class: linode-block, size: 10Gi, mountPath: /usr/share/nginx/html }
+    - { name: site, claim: site, mountPath: /usr/share/nginx/html }
   init:
     steps:
       - name: page
@@ -301,14 +302,24 @@ spec:
 			testSharedNodeBalancer(t, b, cl.Run, cl.Must, kvo, eventually)
 		}
 
-		// 5. Delete it all: the record, the NodeBalancer and the volume go with them.
+		// 5. Delete it all: the record and the NodeBalancer go with the silo; the volume is its
+		// claim's, so it stays until the claim is deleted (and then, Retain, until its Volume is).
 		must("", kvo, "delete", "silo", "web", "-n", "e2e")
-		eventually("web, its NodeBalancer, volume and record gone", 10*time.Minute, func() (bool, string) {
+		volumes := func() []string {
+			var vs []string
+			for _, l := range b.Remaining(ctx) {
+				if strings.HasPrefix(l, "volume ") {
+					vs = append(vs, l)
+				}
+			}
+			return vs
+		}
+		eventually("web, its NodeBalancer and record gone, its claim's volume kept", 10*time.Minute, func() (bool, string) {
 			_, err := sh("", kvo, "get", "silo", "web", "-n", "e2e")
 			left := b.Remaining(ctx)
 			var cloud []string
 			for _, l := range left {
-				if !strings.HasPrefix(l, "Linode ") && !strings.HasPrefix(l, "domain ") {
+				if !strings.HasPrefix(l, "Linode ") && !strings.HasPrefix(l, "domain ") && !strings.HasPrefix(l, "volume ") {
 					cloud = append(cloud, l)
 				}
 			}
@@ -325,7 +336,13 @@ spec:
 					}
 				}
 			}
-			return err != nil && len(cloud) == 0 && recs == 0, fmt.Sprintf("silo err=%v cloud=%v records=%d", err, cloud, recs)
+			vs := volumes()
+			return err != nil && len(cloud) == 0 && recs == 0 && len(vs) == 1, fmt.Sprintf("silo err=%v cloud=%v records=%d volumes=%v", err, cloud, recs, vs)
+		})
+		dropClaims(t, func(args ...string) (string, error) { return sh("", kvo, args...) }, "e2e", "site")
+		eventually("site's Linode volume deleted with its Volume", 10*time.Minute, func() (bool, string) {
+			vs := volumes()
+			return len(vs) == 0, fmt.Sprint(vs)
 		})
 		switch {
 		case nb && dns:
