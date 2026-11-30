@@ -192,7 +192,7 @@ func (b *Bed) ServeBuild(m Machine, name, bin string, files []string) string {
 			b.T.Fatalf("serve %s: %v\n%s", fn, err, out)
 		}
 	}
-	start := fmt.Sprintf("ss -ltn 'sport = :%d' | grep -q LISTEN || (cd /srv/kvt-builds && setsid nohup python3 -m http.server %d --bind %s >/var/log/kvt-builds.log 2>&1 < /dev/null &); "+
+	start := fmt.Sprintf("ss -ltn 'sport = :%d' | grep -q LISTEN || { { cd /srv/kvt-builds && setsid nohup python3 -m http.server %d --bind %s; } >/var/log/kvt-builds.log 2>&1 </dev/null & }; "+
 		"for i in $(seq 1 20); do ss -ltn 'sport = :%d' | grep -q LISTEN && exit 0; sleep 0.5; done; cat /var/log/kvt-builds.log; exit 1",
 		ServePort, ServePort, m.Public, ServePort)
 	if out, err := b.SSH(ctx, m, start); err != nil {
