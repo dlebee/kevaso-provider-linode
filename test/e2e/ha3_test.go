@@ -451,7 +451,7 @@ func (h *ha3) clearNamespace(t *testing.T, ns string) {
 			return
 		}
 	}
-	if out, err := h.kvoWithin(time.Minute, "", "delete", "namespace", ns); err != nil {
+	if out, err := h.kvoWithin(time.Minute, "", "delete", "namespace", ns, "--yes"); err != nil {
 		t.Logf("delete namespace %s: %v %s", ns, err, firstLine(out))
 	}
 }
