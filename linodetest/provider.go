@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -201,7 +200,7 @@ func (b *Bed) ServeBuild(m Machine, name, bin string, files []string) string {
 	return fmt.Sprintf("http://%s:%d/%s", m.Public, ServePort, name)
 }
 
-// ProviderHost is one entry of a Provider's status.hosts.
+// ProviderHost is one side of a Provider on one host (from its HostDaemon).
 type ProviderHost struct {
 	Host    string            `json:"host"`
 	Side    string            `json:"side"`
@@ -211,21 +210,49 @@ type ProviderHost struct {
 	Active  bool              `json:"active"`
 }
 
-// ProviderHosts is the Provider's status.hosts.
+// ProviderHosts are the Provider's sides on each host: its HostDaemons (one per side per host,
+// kevaso/v1 HostDaemon, where core keeps them since the Provider's status became a summary). Phase
+// is the side's state as the tests name it: Registered when it runs (Running), Refused, or the
+// HostDaemon's state otherwise (Fetching, Starting, Failed), with its reason and message.
 func ProviderHosts(kvo func(stdin string, args ...string) (string, error), name string) ([]ProviderHost, error) {
-	out, err := kvo("", "get", "provider", name, "-o", "json")
+	out, err := kvo("", "get", "hostdaemons", "-o", "json")
 	if err != nil {
 		return nil, fmt.Errorf("%v: %s", err, strings.TrimSpace(out))
 	}
-	var p struct {
+	type daemon struct {
+		Spec struct {
+			Provider string `json:"provider"`
+			Side     string `json:"side"`
+			Host     string `json:"host"`
+		} `json:"spec"`
 		Status struct {
-			Hosts []ProviderHost `json:"hosts"`
+			State   string            `json:"state"`
+			Reason  string            `json:"reason"`
+			Message string            `json:"message"`
+			Drivers map[string]string `json:"drivers"`
+			Active  bool              `json:"active"`
 		} `json:"status"`
 	}
-	if err := json.Unmarshal([]byte(out), &p); err != nil {
+	ds, err := DecodeList[daemon](out)
+	if err != nil {
 		return nil, err
 	}
-	return p.Status.Hosts, nil
+	var hs []ProviderHost
+	for _, d := range ds {
+		if d.Spec.Provider != name {
+			continue
+		}
+		phase := d.Status.State
+		if phase == "Running" {
+			phase = "Registered"
+		}
+		msg := d.Status.Message
+		if d.Status.Reason != "" {
+			msg = strings.TrimSpace(d.Status.Reason + ": " + msg)
+		}
+		hs = append(hs, ProviderHost{Host: d.Spec.Host, Side: d.Spec.Side, Phase: phase, Message: msg, Drivers: d.Status.Drivers, Active: d.Status.Active})
+	}
+	return hs, nil
 }
 
 // WaitProvider waits until the Provider's node side is Registered on each of workers (on every
