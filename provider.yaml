@@ -23,12 +23,14 @@ spec:
   # KAI's announcer on every worker: BGP to Linode's route servers, outgoing connections only. It
   # needs nothing beyond the default (no token, no capability: it changes nothing on the host).
   nodeSide:
+    runtime: process   # a hardened systemd unit (openshell: an OpenShell sandbox, refused for now)
     sources:
     - {os: linux, arch: amd64, url: "BASE_URL/kevaso-provider-linode-linux-amd64", sha256: "SHA256_AMD64"}
     - {os: linux, arch: arm64, url: "BASE_URL/kevaso-provider-linode-linux-arm64", sha256: "SHA256_ARM64"}
   # KHI, KLBI, KAI's addresses, KSI and KDI on one worker: only HTTPS to the Linode API, which the
   # default unit allows; nothing else beyond the default.
   controllerSide:
+    runtime: process
     placement: {on: workers}
     sources:
     - {os: linux, arch: amd64, url: "BASE_URL/kevaso-provider-linode-linux-amd64", sha256: "SHA256_AMD64"}
