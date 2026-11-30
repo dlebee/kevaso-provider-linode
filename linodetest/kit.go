@@ -67,8 +67,8 @@ func (c *Cluster) Run(stdin string, name string, args ...string) (string, error)
 	cmd := exec.CommandContext(c.K.Ctx, name, args...)
 	cmd.Env, cmd.Stdin = c.Env, strings.NewReader(stdin)
 	out, err := cmd.CombinedOutput()
-	if err == nil && name == c.K.Kvoadm && len(args) > 0 && args[0] == "init" {
-		c.useAdminKvo() // however init was run (Kvoadm, Must, a restore with stdin)
+	if err == nil && name == c.K.Kvoadm && len(args) > 0 && args[0] == "system" {
+		c.useAdminKvo() // however the install was run (Kvoadm, Must, a restore with stdin)
 	}
 	return string(out), err
 }
@@ -108,7 +108,7 @@ func (c *Cluster) Kvoadm(args ...string) (string, error) {
 	}
 }
 
-// useAdminKvo points kvo at the admin context kvoadm init writes in the cluster's folder
+// useAdminKvo points kvo at the admin context kvoadm system install writes in the cluster's folder
 // (HOME/.kevaso/clusters/CLUSTER/kvo-admin.yaml). Since core's per-cluster kvoadm config, kvo's own
 // context is a plain user (editor: no hosts, no namespaces), and these tests do an admin's work.
 func (c *Cluster) useAdminKvo() {
@@ -117,7 +117,7 @@ func (c *Cluster) useAdminKvo() {
 	}
 }
 
-// AdminKvoEnv is env with KVO_CONFIG set to the admin context kvoadm init wrote under home, and that
+// AdminKvoEnv is env with KVO_CONFIG set to the admin context kvoadm system install wrote under home, and that
 // file. ok is false (env unchanged) for an older kvoadm (kvo is the admin already) or several
 // clusters.
 func AdminKvoEnv(home string, env []string) (string, []string, bool) {
@@ -272,7 +272,35 @@ func Eventually(t *testing.T, what string, d time.Duration, f func() (bool, stri
 	t.Fatalf("%s: not in %v; last: %s", what, d, last)
 }
 
-// SSHFlags are kvoadm's flags to log in to the bed's machines.
+// SSHFlags are kvoadm's flags to log in to the bed's machines once kvoadm init (InitArgs with
+// b.Key) has recorded the key in the cluster folder: no --ssh-key, only trusting a throwaway
+// Linode's host key on first use.
 func (b *Bed) SSHFlags() []string {
-	return []string{"--ssh-key", b.Key, "--accept-host-key-on-first-use"}
+	return []string{"--accept-host-key-on-first-use"}
+}
+
+// The kvoadm commands that set machines up, in one place: every test here goes through these, so a
+// change to kvoadm's install commands is a change here.
+
+// InitArgs is kvoadm init: the cluster folder (HOME/.kevaso/clusters/CLUSTER) with key, the SSH key
+// every later command logs in with. It touches no machine.
+func InitArgs(key, cluster string) []string {
+	return []string{"init", "--ssh-key", key, "--cluster", cluster}
+}
+
+// SystemInstallArgs installs a cluster's first machine (its system node, or a restore with
+// --restore) on the folder kvoadm init made. target is [USER@]ADDRESS.
+func SystemInstallArgs(target string, flags ...string) []string {
+	return append([]string{"system", "install", "--host", target}, flags...)
+}
+
+// WorkerInstallArgs adds a worker to the cluster. target is [USER@]ADDRESS.
+func WorkerInstallArgs(target string, flags ...string) []string {
+	return append([]string{"host", "add", target, "--install", "worker"}, flags...)
+}
+
+// ControlPlaneAddArgs adds a system node (a full one, or a state-only one with --state-only) to a
+// cluster that has one. target is [USER@]ADDRESS.
+func ControlPlaneAddArgs(target string, flags ...string) []string {
+	return append([]string{"host", "add", target, "--install", "control-plane"}, flags...)
 }

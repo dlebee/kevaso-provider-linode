@@ -55,7 +55,7 @@ func newCluster(t *testing.T, ctx context.Context, b *bed) *fleet {
 		kvo:     build(t, ctx, bin, "kvo", "kevaso.com/core/cmd/kvo", false),
 		kevasod: build(t, ctx, bin, "kevasod", "kevaso.com/core/cmd/kevasod", true),
 		plugin:  build(t, ctx, bin, "kevaso-provider-linode", "kevaso.com/provider-linode/cmd/kevaso-provider-linode", true),
-		ssh:     []string{"--ssh-key", b.Key, "--accept-host-key-on-first-use"},
+		ssh:     b.SSHFlags(),
 	}
 	home := t.TempDir()
 	if b.State != "" {
@@ -65,7 +65,7 @@ func newCluster(t *testing.T, ctx context.Context, b *bed) *fleet {
 	c.env = append(os.Environ(), "HOME="+home, "KVO_CONFIG="+filepath.Join(home, ".kevaso", "config.yaml"), "KVO_SERVER=", "KVO_TOKEN=")
 	_, c.env, _ = linodetest.AdminKvoEnv(home, c.env) // a kept cluster: its admin context, if any
 	if ms, ok := b.Restore(t); ok {
-		c.ssh = []string{"--ssh-key", b.Key, "--accept-host-key-on-first-use"}
+		c.ssh = b.SSHFlags()
 		c.cp, c.w1, c.w2 = ms["cp"], ms["w1"], ms["w2"]
 		t.Logf("reusing the cluster in %s: cp %s, w1 %s, w2 %s", b.State, c.cp.Public, c.w1.Public, c.w2.Public)
 		c.diagnoseOnFailure(t)
@@ -121,17 +121,18 @@ func (c *fleet) diagnoseOnFailure(t *testing.T) {
 // install makes the cluster on fresh machines.
 func (c *fleet) install(t *testing.T) {
 	b := c.b
-	out := c.must(t, "", c.kvoadm, append([]string{"init", "root@" + c.cp.Public, "--external-ip", c.cp.Public, "--kevasod", c.kevasod, "--name", "cp", "--cluster", "e2e",
-		"--api-server", "https://" + c.cp.Public + ":6443"}, c.ssh...)...)
+	c.must(t, "", c.kvoadm, initArgs(b.Key, "e2e")...)
+	out := c.must(t, "", c.kvoadm, append(systemInstallArgs("root@"+c.cp.Public, "--external-ip", c.cp.Public, "--kevasod", c.kevasod, "--name", "cp",
+		"--api-server", "https://"+c.cp.Public+":6443"), c.ssh...)...)
 	if !regexp.MustCompile(`KVR1-`).MatchString(out) {
 		t.Fatalf("no recovery key printed:\n%s", out)
 	}
 	// kvo's own context is a plain user since core's per-cluster kvoadm config: the admin's work
-	// here goes through the admin context init wrote.
+	// here goes through the admin context system install wrote.
 	_, c.env, _ = linodetest.AdminKvoEnv(c.home, c.env)
 	for name, m := range map[string]machine{"w1": c.w1, "w2": c.w2} {
-		t.Log(c.must(t, "", c.kvoadm, append([]string{"host", "add", "root@" + m.Public, "--external-ip", m.Public, "--kevasod", c.kevasod, "--name", name,
-			"--install", "worker", "--runtime", "docker", "--region", b.Region}, c.ssh...)...))
+		t.Log(c.must(t, "", c.kvoadm, append(workerInstallArgs("root@"+m.Public, "--external-ip", m.Public, "--kevasod", c.kevasod, "--name", name,
+			"--runtime", "docker", "--region", b.Region), c.ssh...)...))
 	}
 	cfgFile := filepath.Join(t.TempDir(), "linode.json")
 	_ = os.WriteFile(cfgFile, []byte(fmt.Sprintf(`{"tags": [%q], "labelPrefix": %q}`, b.Tag, b.Tag+"-")), 0o644)

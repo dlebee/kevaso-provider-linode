@@ -50,8 +50,9 @@ func TestMacWorkerJoinsALinodeCluster(t *testing.T) {
 	k := &kit{T: t, Ctx: ctx, Bin: t.TempDir(), Kvoadm: kvoadm, Kvo: kvo}
 	c := k.Cluster()
 
-	out := c.MustKvoadm(append([]string{"init", "root@" + cp.Public, "--external-ip", cp.Public, "--kevasod", klinux, "--name", "cp", "--cluster", "mac",
-		"--api-server", "https://" + cp.Public + ":6443"}, b.SSHFlags()...)...)
+	c.MustKvoadm(initArgs(b.Key, "mac")...)
+	out := c.MustKvoadm(append(systemInstallArgs("root@"+cp.Public, "--external-ip", cp.Public, "--kevasod", klinux, "--name", "cp",
+		"--api-server", "https://"+cp.Public+":6443"), b.SSHFlags()...)...)
 	if !strings.Contains(out, "KVR1-") {
 		t.Fatalf("no recovery key printed:\n%s", out)
 	}

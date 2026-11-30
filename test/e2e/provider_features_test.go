@@ -62,12 +62,13 @@ func TestProvider(t *testing.T) {
 	kevasod := h.kevasod("")
 	plugin := k.Build("kevaso-provider-linode", "kevaso.com/provider-linode/cmd/kevaso-provider-linode", "linux", "")
 	cp := h.ms["cp"]
-	t.Log(redact(h.mustKvoadm("", append([]string{"init", "root@" + cp.Public, "--external-ip", cp.Public, "--kevasod", kevasod, "--name", "cp", "--cluster", "pf",
-		"--api-server", "https://" + cp.Public + ":6443"}, h.ssh...)...)))
+	h.mustKvoadm("", initArgs(b.Key, "pf")...)
+	t.Log(redact(h.mustKvoadm("", append(systemInstallArgs("root@"+cp.Public, "--external-ip", cp.Public, "--kevasod", kevasod, "--name", "cp",
+		"--api-server", "https://"+cp.Public+":6443"), h.ssh...)...)))
 	for _, w := range []string{"w1", "w2"} {
 		m := h.ms[w]
-		t.Log(h.mustKvoadm("", append([]string{"host", "add", "root@" + m.Public, "--external-ip", m.Public, "--kevasod", kevasod, "--name", w,
-			"--install", "worker", "--runtime", "docker", "--region", b.Region, "--label", "kvt/host=" + w}, h.ssh...)...))
+		t.Log(h.mustKvoadm("", append(workerInstallArgs("root@"+m.Public, "--external-ip", m.Public, "--kevasod", kevasod, "--name", w,
+			"--runtime", "docker", "--region", b.Region, "--label", "kvt/host="+w), h.ssh...)...))
 	}
 	labelPrefix := b.Tag + "-"
 	cfgFile := filepath.Join(t.TempDir(), "linode.json")
