@@ -137,7 +137,7 @@ spec:
     container:
       image: `+pyImage+`
       command: [python3, -c, "import time\nwhile True: time.sleep(3600)"]
-    resources: { memory: 64Mi }
+    resources: { requests: { memory: 64Mi } }
 ---
 apiVersion: example.dev/v1
 kind: Session
@@ -361,7 +361,7 @@ spec:
   container:
     image: `+pyImage+`
     command: [python3, -c, "import time\nwhile True: time.sleep(3600)"]
-  resources: { memory: 64Mi }
+  resources: { requests: { memory: 64Mi } }
 `)
 	roam := c.running(t, "roam", 6*time.Minute)
 	if !strings.HasPrefix(roam.Status.Movable, "yes: any worker") {
@@ -380,7 +380,7 @@ spec:
   container:
     image: %s
     command: [python3, -c, "import time\nwhile True: time.sleep(3600)"]
-  resources: { memory: 64Mi }
+  resources: { requests: { memory: 64Mi } }
   availability: { %s }
   volumes:
     - { name: data, claim: %s-data, mountPath: /data }

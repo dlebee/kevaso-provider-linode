@@ -202,7 +202,7 @@ spec:
   runtime: docker
   availability: { onHostLoss: Recreate } # a container moves only as a fresh copy (--recreate)
   container: { image: docker.io/library/nginx:1.27-alpine }
-  resources: { memory: 64Mi }
+  resources: { requests: { memory: 64Mi } }
   volumes:
 `
 	for _, v := range vols {

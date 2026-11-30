@@ -253,7 +253,7 @@ metadata: { name: web, namespace: e2e }
 spec:
   runtime: docker
   container: { image: docker.io/library/nginx:1.27 }
-  resources: { cpu: 1, memory: 256Mi }
+  resources: { requests: { cpu: 1, memory: 256Mi } }
   volumes:
     - { name: site, claim: site, mountPath: /usr/share/nginx/html }
   init:
@@ -391,7 +391,7 @@ spec:
   container:
     image: docker.io/library/nginx:1.27-alpine
     command: [sh, -c, "echo edge answers > /usr/share/nginx/html/index.html && exec nginx -g 'daemon off;'"]
-  resources: { cpu: 1, memory: 256Mi }
+  resources: { requests: { cpu: 1, memory: 256Mi } }
   availability: { onHostLoss: Recreate, onControlPlaneLoss: Stop, after: 30s }
   grants: [ipify]
   ports: [{ name: http, port: 80 }]
@@ -588,7 +588,7 @@ spec:
   container:
     image: docker.io/library/nginx:1.27-alpine
     command: [sh, -c, "echo solo answers > /usr/share/nginx/html/index.html && exec nginx -g 'daemon off;'"]
-  resources: { memory: 128Mi }   # no CPU asked: a nanode has 1, which web or edge takes
+  resources: { requests: { memory: 128Mi } }   # no CPU asked: a nanode has 1, which web or edge takes
   ports: [{ name: http, port: 80 }]
   services:
     - { name: solo, type: LoadBalancer, loadBalancer: { provider: linode }, ports: [{ port: http }] }
@@ -611,7 +611,7 @@ spec:
     container:
       image: docker.io/library/nginx:1.27-alpine
       command: [sh, -c, "hostname > /usr/share/nginx/html/index.html && exec nginx -g 'daemon off;'"]
-    resources: { memory: 128Mi }   # no CPU asked: a nanode has 1, which web or edge takes
+    resources: { requests: { memory: 128Mi } }   # no CPU asked: a nanode has 1, which web or edge takes
     ports: [{ name: http, port: 80 }]
     services:
       - type: HostPort
@@ -800,7 +800,7 @@ metadata: { name: shop-typo, namespace: e2e }
 spec:
   runtime: docker
   container: { image: docker.io/library/nginx:1.27-alpine }
-  resources: { memory: 128Mi }   # no CPU asked: a nanode has 1, which web or edge takes
+  resources: { requests: { memory: 128Mi } }   # no CPU asked: a nanode has 1, which web or edge takes
   ports: [{ name: http, port: 80 }]
   services:
     - type: LoadBalancer
@@ -827,7 +827,7 @@ spec:
   container:
     image: docker.io/library/nginx:1.27-alpine
     command: [sh, -c, "echo shop-a answers > /usr/share/nginx/html/index.html && exec nginx -g 'daemon off;'"]
-  resources: { memory: 128Mi }   # no CPU asked: a nanode has 1, which web or edge takes
+  resources: { requests: { memory: 128Mi } }   # no CPU asked: a nanode has 1, which web or edge takes
   ports: [{ name: http, port: 80 }]
   services:
     - name: shop-a
@@ -844,7 +844,7 @@ spec:
   container:
     image: docker.io/library/nginx:1.27-alpine
     command: [sh, -c, "echo shop-b answers > /usr/share/nginx/html/index.html && exec nginx -g 'daemon off;'"]
-  resources: { memory: 128Mi }   # no CPU asked: a nanode has 1, which web or edge takes
+  resources: { requests: { memory: 128Mi } }   # no CPU asked: a nanode has 1, which web or edge takes
   ports: [{ name: http, port: 80 }]
   probes:
     readiness: { exec: { command: [test, -f, /tmp/ready] }, period: 5s, failures: 2 }
