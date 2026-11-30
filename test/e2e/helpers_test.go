@@ -31,6 +31,7 @@ var (
 	systemInstallArgs   = linodetest.SystemInstallArgs
 	workerInstallArgs   = linodetest.WorkerInstallArgs
 	controlPlaneAddArgs = linodetest.ControlPlaneAddArgs
+	hostArg             = linodetest.HostArg
 )
 
 func decodeList[T any](out string) ([]T, error) { return linodetest.DecodeList[T](out) }

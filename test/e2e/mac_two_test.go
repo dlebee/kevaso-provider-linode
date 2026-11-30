@@ -77,10 +77,10 @@ func TestTwoMacWorkersShareALinodeCluster(t *testing.T) {
 	if !strings.Contains(out, "KVR1-") {
 		t.Fatalf("no recovery key printed:\n%s", out)
 	}
-	t.Log(c.MustKvoadm("host", "add", user+"@127.0.0.1", "--name", "mac", "--kevasod", kdarwin, "--internal-ip", lan, "--behind-nat",
-		"--ssh-key", key, "--accept-host-key-on-first-use"))
-	t.Log(c.MustKvoadm("host", "add", user2+"@"+addr2, "--name", "mac2", "--kevasod", kdarwin, "--internal-ip", lan2, "--behind-nat",
-		"--ssh-key", key2, "--accept-host-key-on-first-use"))
+	t.Log(c.MustKvoadm(workerInstallArgs(user+"@127.0.0.1", "--name", "mac", "--kevasod", kdarwin, "--internal-ip", lan, "--behind-nat",
+		"--ssh-key", key, "--accept-host-key-on-first-use")...))
+	t.Log(c.MustKvoadm(workerInstallArgs(user2+"@"+addr2, "--name", "mac2", "--kevasod", kdarwin, "--internal-ip", lan2, "--behind-nat",
+		"--ssh-key", key2, "--accept-host-key-on-first-use")...))
 
 	type host struct {
 		Status struct {

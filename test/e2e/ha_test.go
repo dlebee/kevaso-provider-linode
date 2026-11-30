@@ -1,8 +1,8 @@
 //go:build e2e
 
 // TestHA is the part of M16's "done when" that TestHA3 (three system nodes, the rules of
-// 2026-11-14) doesn't cover, on real Linodes: a cluster started on SQLite and moved to etcd with
-// kvoadm store migrate (step 7), then two system nodes and a light, state-only one, and losing a
+// 2026-11-14) doesn't cover, on real Linodes: a cluster started on SQLite and moved to etcd by
+// kvoadm system add (step 7), which adds a full system node and a light, db-only one, and losing a
 // full one (step 4). Linodes have no KVM, so the silos are containers (docker).
 //
 //	KEVASO_LINODE_TOKEN_FILE=~/linode-token.txt go test -tags e2e -v -run 'TestHA$' -timeout 90m ./test/e2e/
@@ -241,17 +241,19 @@ func haLight(t *testing.T, ctx context.Context, b *bed, k *kit, kevasod string) 
 	c.MustKvo("a value kept across the move", "create", "secret", "s1", "-n", "mig", "--from-file", "token=-")
 	h.running("keep", 8*time.Minute)
 	h.running("gone", 3*time.Minute)
-	if out, err := c.Kvoadm(append(controlPlaneAddArgs("root@"+ms["m2"].Public, "--external-ip", ms["m2"].Public, "--kevasod", kevasod, "--name", "m2"), ssh...)...); err == nil || !strings.Contains(out, "kvoadm store migrate") {
-		t.Fatalf("host add --install control-plane on SQLite: want a refusal naming store migrate, got %v\n%s", err, out)
-	}
 	before := h.objects()
 	keep := h.one(ctx, ms["mw"], "keep")
 	agent := h.unitState(ctx, ms["mw"])
-	t.Logf("step 7: m1 on SQLite with %d objects; host add of a system node refused until migrated", len(before))
+	t.Logf("step 7: m1 on SQLite with %d objects", len(before))
 
-	t.Log(c.MustKvoadm(append([]string{"store", "migrate", "root@" + ms["m1"].Public}, ssh...)...))
+	// 7 and 4. Two system nodes, a full one and a light (db-only) one, in one kvoadm system add: it
+	// moves the cluster to etcd first (never from one voter to two, so both at once).
+	t.Log(c.MustKvoadm(append(controlPlaneAddArgs([]string{
+		hostArg("m2", "root@"+ms["m2"].Public, "external-ip="+ms["m2"].Public),
+		hostArg("light", "root@"+ms["light"].Public, "external-ip="+ms["light"].Public, "db-only"),
+	}, "--kevasod", kevasod), ssh...)...))
 	if cp := h.hosts()["m1"].Status.ControlPlane; cp == nil || cp.Store != "etcd" || cp.PeerURL == "" {
-		t.Fatalf("m1's store after migrate: %+v", cp)
+		t.Fatalf("m1's store after system add: %+v", cp)
 	}
 	if out, err := b.SSH(ctx, ms["m1"], "ls /var/lib/kevaso/store.db.migrated && ! ls /var/lib/kevaso/store.db"); err != nil {
 		t.Fatalf("store.db after the move: %v %s", err, out)
@@ -279,9 +281,7 @@ func haLight(t *testing.T, ctx context.Context, b *bed, k *kit, kevasod string) 
 	}
 	t.Logf("step 7: all %d objects kept with their UIDs, the secret opens, mw's agent re-listed by itself (fresh started, gone removed)", len(after))
 
-	// 4. Two system nodes and a light one.
-	t.Log(c.MustKvoadm(append(controlPlaneAddArgs("root@"+ms["m2"].Public, "--external-ip", ms["m2"].Public, "--kevasod", kevasod, "--name", "m2"), ssh...)...))
-	t.Log(c.MustKvoadm(append(controlPlaneAddArgs("root@"+ms["light"].Public, "--external-ip", ms["light"].Public, "--kevasod", kevasod, "--name", "light", "--state-only"), ssh...)...))
+	// 4. Two system nodes and a light one: three voters.
 	eventually(t, "three voters", 3*time.Minute, func() (bool, string) {
 		hs, err := c.Hosts()
 		if err != nil {
