@@ -94,7 +94,7 @@ metadata: { name: ` + name + `, namespace: ` + h.ns + ` }
 spec:
   runtime: docker
   container: { image: docker.io/library/nginx:1.27-alpine }
-  resources: { memory: 64Mi }
+  resources: { requests: { memory: 64Mi } }
 `
 }
 

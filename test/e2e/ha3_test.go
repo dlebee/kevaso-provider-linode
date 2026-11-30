@@ -413,7 +413,7 @@ metadata: { name: ` + name + `, namespace: ` + ns + ` }
 spec:
   runtime: docker
   container: { image: docker.io/library/nginx:1.27-alpine }
-  resources: { memory: 64Mi }
+  resources: { requests: { memory: 64Mi } }
 `
 	if on != "" {
 		s += "  placement: { hostSelector: { kvt/host: " + on + " } }\n"
@@ -1316,8 +1316,9 @@ func ha3Restore(t *testing.T, h *ha3) {
 	file := filepath.Join(t.TempDir(), "ha3.kvb")
 	t.Log(h.mustKvoadm("", append([]string{"backup", "root@" + h.ms[lead].Public, "--output", file}, h.ssh...)...))
 
-	// After the backup: a silo with a volume, on w1.
-	h.apply(t, siloYAML(ns, "late", "w1", "volumes: [{ name: data, size: 1Gi, mountPath: /data }]"))
+	// After the backup: a silo with a volume (a local claim's), on w1.
+	h.apply(t, "apiVersion: kevaso/v1\nkind: VolumeClaim\nmetadata: { name: late-data, namespace: "+ns+" }\nspec: { class: local, size: 1Gi }\n---\n"+
+		siloYAML(ns, "late", "w1", "volumes: [{ name: data, claim: late-data, mountPath: /data }]"))
 	late := h.waitRunning(t, ns, 10*time.Minute, "late")["late"]
 	h.c.MustKvo("", "exec", "silo", "late", "-n", ns, "--", "sh", "-c", "echo kept > /data/marker && sync")
 	lateC := h.one(t, "w1", late.Metadata.UID)

@@ -121,7 +121,7 @@ func TestTwoMacWorkersShareALinodeCluster(t *testing.T) {
 	// Four silos, two per Mac; a fifth waits for a slot.
 	c.MustKvo("apiVersion: kevaso/v1\nkind: Namespace\nmetadata: { name: mac }\n", "apply", "-f", "-")
 	silo := func(name string) string {
-		return "apiVersion: kevaso/v1\nkind: Silo\nmetadata: { name: " + name + ", namespace: mac }\nspec:\n  runtime: tart\n  container: { image: " + image + " }\n  resources: { cpu: 3, memory: 6Gi }\n"
+		return "apiVersion: kevaso/v1\nkind: Silo\nmetadata: { name: " + name + ", namespace: mac }\nspec:\n  runtime: tart\n  container: { image: " + image + " }\n  resources: { requests: { cpu: 3, memory: 6Gi } }\n"
 	}
 	names := []string{"s1", "s2", "s3", "s4"}
 	apply := func(n string) { // the Nanode control plane can be slow to answer while silos start: retry

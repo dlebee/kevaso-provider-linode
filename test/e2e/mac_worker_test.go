@@ -104,7 +104,7 @@ func TestMacWorkerJoinsALinodeCluster(t *testing.T) {
 		return
 	}
 	c.MustKvo("apiVersion: kevaso/v1\nkind: Namespace\nmetadata: { name: mac }\n", "apply", "-f", "-")
-	c.MustKvo("apiVersion: kevaso/v1\nkind: Silo\nmetadata: { name: ios, namespace: mac }\nspec:\n  runtime: tart\n  container: { image: "+image+" }\n  resources: { cpu: 4, memory: 8Gi }\n", "apply", "-f", "-")
+	c.MustKvo("apiVersion: kevaso/v1\nkind: Silo\nmetadata: { name: ios, namespace: mac }\nspec:\n  runtime: tart\n  container: { image: "+image+" }\n  resources: { requests: { cpu: 4, memory: 8Gi } }\n", "apply", "-f", "-")
 	eventually(t, "the macOS silo Running", 12*time.Minute, func() (bool, string) {
 		o, _ := c.Kvo("", "get", "silo", "ios", "-n", "mac", "-o", "json")
 		return strings.Contains(o, `"phase": "Running"`), o
@@ -116,7 +116,7 @@ func TestMacWorkerJoinsALinodeCluster(t *testing.T) {
 	// Two at a time (Apple's licence): a second silo runs, a third waits with the reason, and
 	// runs once one of the first two is deleted. Memory is not what stops it (3 x 8Gi fits).
 	silo := func(name string) string {
-		return "apiVersion: kevaso/v1\nkind: Silo\nmetadata: { name: " + name + ", namespace: mac }\nspec:\n  runtime: tart\n  container: { image: " + image + " }\n  resources: { cpu: 3, memory: 8Gi }\n"
+		return "apiVersion: kevaso/v1\nkind: Silo\nmetadata: { name: " + name + ", namespace: mac }\nspec:\n  runtime: tart\n  container: { image: " + image + " }\n  resources: { requests: { cpu: 3, memory: 8Gi } }\n"
 	}
 	c.MustKvo(silo("ios2"), "apply", "-f", "-")
 	eventually(t, "a second macOS silo Running", 12*time.Minute, func() (bool, string) {

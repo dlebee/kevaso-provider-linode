@@ -171,7 +171,7 @@ spec:
   container:
     image: %s
     command: [python3, -u, -c, %s]
-  resources: { memory: 64Mi }
+  resources: { requests: { memory: 64Mi } }
   ports: [{ name: web, port: %d }, { name: debug, port: %d }]
   services:
     - { type: HostPort, ports: [{ port: web }, { port: debug, %s }] }
@@ -474,7 +474,7 @@ spec:
   container:
     image: `+pyImage+`
     command: [python3, -c, "import time\nwhile True: time.sleep(3600)"]
-  resources: { memory: 96Mi }
+  resources: { requests: { memory: 96Mi } }
 `)
 	info := c.running(t, "term", 6*time.Minute)
 	host := c.host(info.Status.Host)
