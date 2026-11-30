@@ -258,7 +258,20 @@ func haLight(t *testing.T, ctx context.Context, b *bed, k *kit, kevasod string) 
 	if out, err := b.SSH(ctx, ms["m1"], "ls /var/lib/kevaso/store.db.migrated && ! ls /var/lib/kevaso/store.db"); err != nil {
 		t.Fatalf("store.db after the move: %v %s", err, out)
 	}
-	after := h.objects()
+	// Every object from before the move is unchanged; the only new ones are the Hosts of the two
+	// system nodes system add just made.
+	var after []string
+	added := map[string]bool{}
+	for _, o := range h.objects() {
+		if p, ok := hostObject(o, "m2", "light"); ok {
+			added[p] = true
+			continue
+		}
+		after = append(after, o)
+	}
+	if !added["m2"] || !added["light"] {
+		t.Fatalf("after system add, the Hosts of m2 and light: %v", added)
+	}
 	if strings.Join(before, "\n") != strings.Join(after, "\n") {
 		t.Fatalf("objects changed in the move:\nbefore:\n%s\nafter:\n%s", strings.Join(before, "\n"), strings.Join(after, "\n"))
 	}
@@ -340,4 +353,14 @@ func haLight(t *testing.T, ctx context.Context, b *bed, k *kit, kevasod string) 
 	}
 	t.Logf("step 4: with %s off, %s leads, writes go through (light's vote), a silo is scheduled, exec works; light still only votes", lead, other)
 	h.done(ctx)
+}
+
+// hostObject says whether o (a line of objects()) is the Host of one of names, and which.
+func hostObject(o string, names ...string) (string, bool) {
+	for _, n := range names {
+		if strings.HasPrefix(o, "hosts /"+n+" ") {
+			return n, true
+		}
+	}
+	return "", false
 }
