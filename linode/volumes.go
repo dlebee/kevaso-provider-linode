@@ -281,6 +281,25 @@ func (p *Provider) forgetDetach(id int) {
 	p.mu.Unlock()
 }
 
+// GetVolume implements ksi.Controller: the Linode volume the handle names, read only (nothing is
+// made). driver.ErrNotFound when it is gone, and when a volume of that ID doesn't carry the
+// handle's identity tag (it isn't this volume's data: ErrNotThisVolume too).
+func (p *Provider) GetVolume(ctx context.Context, ref ksi.VolumeRef) (ksi.VolumeStatus, error) {
+	ctx, cancel := p.bound(ctx)
+	defer cancel()
+	if ref.Class != ClassBlock {
+		return ksi.VolumeStatus{}, fmt.Errorf("storage class %s: %w", ref.Class, driver.ErrUnsupported)
+	}
+	v, _, err := p.owned(ctx, ref.Handle)
+	if errors.Is(err, ErrNotThisVolume) {
+		return ksi.VolumeStatus{}, fmt.Errorf("%w: %w", driver.ErrNotFound, err)
+	}
+	if err != nil {
+		return ksi.VolumeStatus{}, err
+	}
+	return ksi.VolumeStatus{Handle: ref.Handle, Region: v.Region, SizeBytes: int64(v.Size) << 30}, nil
+}
+
 // DeleteVolume implements ksi.Controller: only a Linode volume that carries the handle's
 // identity tag is deleted; one that doesn't is refused, and left as it is.
 func (p *Provider) DeleteVolume(ctx context.Context, ref ksi.VolumeRef) error {
