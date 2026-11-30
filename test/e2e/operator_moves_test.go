@@ -361,8 +361,8 @@ spec:
   resources: { memory: 64Mi }
 `)
 	roam := c.running(t, "roam", 6*time.Minute)
-	if roam.Status.Movable != "Anywhere" {
-		t.Errorf("roam's movable: %q, want Anywhere", roam.Status.Movable)
+	if !strings.HasPrefix(roam.Status.Movable, "yes: any worker") {
+		t.Errorf("roam's movable: %q, want yes: any worker (…)", roam.Status.Movable)
 	}
 	c.moveBy(t, "roam", roam.Status.Host, other(roam.Status.Host))
 
@@ -392,8 +392,8 @@ spec:
 	proof := map[string]string{}
 	for _, name := range []string{"keep", "ha"} {
 		s := c.running(t, name, 10*time.Minute)
-		if !strings.HasPrefix(s.Status.Movable, "Region") {
-			t.Errorf("%s's movable: %q, want Region (…)", name, s.Status.Movable)
+		if !strings.HasPrefix(s.Status.Movable, "yes: within ") {
+			t.Errorf("%s's movable: %q, want yes: within … (its region)", name, s.Status.Movable)
 		}
 		r := make([]byte, 8)
 		_, _ = rand.Read(r)
