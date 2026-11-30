@@ -134,10 +134,7 @@ func newHA3(t *testing.T, ctx context.Context, b *bed) *ha3 {
 		t.Log(h.mustKvoadm("", append(workerInstallArgs("root@"+m.Public, "--external-ip", m.Public, "--kevasod", kevasod, "--name", w,
 			"--runtime", "docker", "--region", b.Region, "--label", "kvt/host="+w), h.ssh...)...))
 	}
-	for _, n := range []string{"cp2", "cp3"} {
-		m := h.ms[n]
-		t.Log(h.mustKvoadm("", append(controlPlaneAddArgs("root@"+m.Public, "--external-ip", m.Public, "--kevasod", kevasod, "--name", n), h.ssh...)...))
-	}
+	t.Log(h.mustKvoadm("", append(controlPlaneAddArgs(h.hostArgs("cp2", "cp3"), "--kevasod", kevasod), h.ssh...)...))
 	t.Logf("cluster made in %s", time.Since(start).Round(time.Second))
 	return h
 }
@@ -175,6 +172,15 @@ func (h *ha3) kevasod(version string) string {
 	p := h.k.Build("kevasod-"+version, "kevaso.com/core/cmd/kevasod", "linux", version)
 	h.built[version] = p
 	return p
+}
+
+// hostArgs are kvoadm's --host for the named machines, each with its public IPv4 as its external IP.
+func (h *ha3) hostArgs(names ...string) []string {
+	var out []string
+	for _, n := range names {
+		out = append(out, hostArg(n, "root@"+h.ms[n].Public, "external-ip="+h.ms[n].Public))
+	}
+	return out
 }
 
 func (h *ha3) kvoadm(stdin string, args ...string) (string, error) {
@@ -1277,8 +1283,8 @@ func ha3Wipe(t *testing.T, h *ha3) {
 	t.Logf("e: kvoadm host remove %s:\n%s", y, out)
 	out = h.reset(t, y)
 	t.Logf("e: kvoadm reset %s:\n%s", y, out)
-	out = h.mustKvoadm("", append(controlPlaneAddArgs("root@"+h.ms[y].Public, "--external-ip", h.ms[y].Public, "--kevasod", h.kevasod(version), "--name", y), h.ssh...)...)
-	t.Logf("e: kvoadm host add %s --install control-plane:\n%s", y, out)
+	out = h.mustKvoadm("", append(controlPlaneAddArgs(h.hostArgs(y), "--kevasod", h.kevasod(version)), h.ssh...)...)
+	t.Logf("e: kvoadm system add %s:\n%s", y, out)
 	h.healthy(t)
 	if out, err := h.c.KvoAt(h.url(y), "get", "silo", "steady", "-n", ns); err != nil || !strings.Contains(out, "Running") {
 		t.Errorf("e: %s after rejoining: %v %s", y, err, out)
@@ -1379,13 +1385,13 @@ func ha3Restore(t *testing.T, h *ha3) {
 	j, _ := h.sh("w1", "journalctl -u kevasod --no-pager --since '-15min' | grep -i keeping | tail -3")
 	t.Logf("f: w1's journal: %s", strings.TrimSpace(j))
 
-	// The other two system nodes, added again: the cluster is whole.
+	// The other two system nodes, added again (both in one kvoadm system add): the cluster is whole.
 	for _, n := range []string{"cp2", "cp3"} {
 		if out, err := h.kvoadm("", "host", "remove", n); err != nil {
 			t.Logf("f: kvoadm host remove %s (the restored state's): %v %s", n, err, out)
 		}
-		t.Log(h.mustKvoadm("", append(controlPlaneAddArgs("root@"+h.ms[n].Public, "--external-ip", h.ms[n].Public, "--kevasod", kevasod, "--name", n), h.ssh...)...))
 	}
+	t.Log(h.mustKvoadm("", append(controlPlaneAddArgs(h.hostArgs("cp2", "cp3"), "--kevasod", kevasod), h.ssh...)...))
 	h.healthy(t)
 	t.Log("f: cp2 and cp3 added again: three voters")
 }

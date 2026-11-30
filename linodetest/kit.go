@@ -289,18 +289,29 @@ func InitArgs(key, cluster string) []string {
 }
 
 // SystemInstallArgs installs a cluster's first machine (its system node, or a restore with
-// --restore) on the folder kvoadm init made. target is [USER@]ADDRESS.
+// --restore) on the folder kvoadm init made. target is kvoadm's --host: [NAME=][USER@]ADDRESS[,…].
 func SystemInstallArgs(target string, flags ...string) []string {
 	return append([]string{"system", "install", "--host", target}, flags...)
 }
 
-// WorkerInstallArgs adds a worker to the cluster. target is [USER@]ADDRESS.
+// WorkerInstallArgs adds a worker to the cluster. target is kvoadm's --host: [NAME=][USER@]ADDRESS.
 func WorkerInstallArgs(target string, flags ...string) []string {
-	return append([]string{"host", "add", target, "--install", "worker"}, flags...)
+	return append([]string{"worker", "install", "--host", target}, flags...)
 }
 
-// ControlPlaneAddArgs adds a system node (a full one, or a state-only one with --state-only) to a
-// cluster that has one. target is [USER@]ADDRESS.
-func ControlPlaneAddArgs(target string, flags ...string) []string {
-	return append([]string{"host", "add", target, "--install", "control-plane"}, flags...)
+// ControlPlaneAddArgs adds system nodes to a cluster that has one, in one kvoadm system add (it
+// never goes from one voter to two, so a single system node gets two at once; a cluster on SQLite
+// is moved to etcd first). Each host is kvoadm's --host, as HostArg makes it.
+func ControlPlaneAddArgs(hosts []string, flags ...string) []string {
+	args := []string{"system", "add"}
+	for _, h := range hosts {
+		args = append(args, "--host", h)
+	}
+	return append(args, flags...)
+}
+
+// HostArg is one machine as kvoadm's --host names it: NAME=TARGET,OPT,… with TARGET
+// [USER@]ADDRESS and the options inline (external-ip=IP, db-only, …).
+func HostArg(name, target string, opts ...string) string {
+	return strings.Join(append([]string{name + "=" + target}, opts...), ",")
 }
