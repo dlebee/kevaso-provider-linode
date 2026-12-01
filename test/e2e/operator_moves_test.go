@@ -454,7 +454,7 @@ spec:
 				why = cnd.Message
 			}
 		}
-		return err == nil && st == "True" && s.Status.Host == h && s.Status.Phase != "Running" && strings.Contains(why, "started elsewhere"),
+		return err == nil && st == "True" && s.Status.Host == h && s.Status.Phase != "Running" && saysNoOtherCopy(why),
 			fmt.Sprintf("%+v %s", s.Status, why)
 	})
 	if unreachable == "" {
@@ -543,4 +543,10 @@ func (c *fleet) moveBy(t *testing.T, name, from, to string) {
 		t.Errorf("%s: never saw status.movingFrom %s", name, from)
 	}
 	t.Logf("%s moved %s → %s in %s, never two copies (%s between them)", name, from, to, time.Since(start).Round(time.Second), gap.Round(time.Millisecond))
+}
+
+// saysNoOtherCopy reports whether a HostUnreachable message says Kevaso starts no other copy of
+// the silo by itself ("…so Kevaso starts no other copy"; before, "…nothing is started elsewhere").
+func saysNoOtherCopy(msg string) bool {
+	return strings.Contains(msg, "starts no other copy") || strings.Contains(msg, "started elsewhere")
 }
