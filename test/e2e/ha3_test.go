@@ -1287,7 +1287,25 @@ func ha3Wipe(t *testing.T, h *ha3) {
 	t.Logf("e: kvoadm system add %s:\n%s", y, out)
 	h.healthy(t)
 	if out, err := h.c.KvoAt(h.url(y), "get", "silo", "steady", "-n", ns); err != nil || !strings.Contains(out, "Running") {
-		t.Errorf("e: %s after rejoining: %v %s", y, err, out)
+		// What the rejoined node's firewall and store were doing, and whether it comes back.
+		fw := "nft list table inet kevaso-hostfirewall 2>&1 | grep -E '2380|6443|policy'"
+		diag, _ := h.sh(y, fw+"; echo '-- journal'; journalctl -u kevasod -b --no-pager 2>&1 | grep -iE 'hostfirewall|etcd|store|learner|promot' | tail -40")
+		lfw, _ := h.sh(lead, fw)
+		var hy []string
+		for _, n := range []string{y, lead} {
+			o, _ := h.kvoWithin(30*time.Second, "", "get", "host", n, "-o", "yaml")
+			hy = append(hy, "-- Host "+n+"\n"+o)
+		}
+		t.Errorf("e: %s after rejoining: %v %s\n-- %s's firewall and journal:\n%s\n-- %s's (leader) firewall:\n%s\n%s",
+			y, err, out, y, diag, lead, lfw, strings.Join(hy, "\n"))
+		start := time.Now()
+		for time.Since(start) < 3*time.Minute {
+			if out, err := h.c.KvoAt(h.url(y), "get", "silo", "steady", "-n", ns); err == nil && strings.Contains(out, "Running") {
+				t.Logf("e: %s answered %s later", y, time.Since(start).Round(time.Second))
+				break
+			}
+			time.Sleep(5 * time.Second)
+		}
 	}
 	if got := h.one(t, "w2", ss["steady"].Metadata.UID); got != steady {
 		t.Errorf("e: steady restarted: %s, was %s", got, steady)
