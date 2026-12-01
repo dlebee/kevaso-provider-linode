@@ -92,15 +92,16 @@ func (c *Cluster) MustKvo(stdin string, args ...string) string {
 	return c.Must(stdin, c.K.Kvo, args...)
 }
 
-// Kvoadm runs kvoadm. A fresh Linode sometimes resets the first SSH connections (seen on the
-// connection kvoadm opens only to read the host key, and in the handshake, before anything runs):
-// those, and only those, are tried again.
+// Kvoadm runs kvoadm. A Linode sometimes resets or drops SSH connections (seen on the connection
+// kvoadm opens only to read the host key, and in the handshake, before anything runs: "connection
+// reset by peer" or "handshake failed: EOF"): those, and only those, are tried again.
 func (c *Cluster) Kvoadm(args ...string) (string, error) {
 	for attempt := 1; ; attempt++ {
 		out, err := c.Run("", c.K.Kvoadm, args...)
 		// Reset before the SSH session exists (reading the host key, or the handshake): nothing ran.
 		early := strings.Contains(out, "couldn't read the host key") || strings.Contains(out, "ssh: handshake failed")
-		if err == nil || attempt == 3 || !early || !strings.Contains(out, "connection reset by peer") {
+		dropped := strings.Contains(out, "connection reset by peer") || strings.Contains(out, "handshake failed: EOF")
+		if err == nil || attempt == 3 || !early || !dropped {
 			return out, err
 		}
 		c.K.T.Logf("kvoadm %s: SSH reset before the session started, trying again (%d)", args[0], attempt)

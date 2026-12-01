@@ -215,11 +215,17 @@ func (b *Bed) CreateSteady(ctx context.Context, role string) Machine {
 	b.T.Helper()
 	m := b.Create(ctx, role)
 	for try := 1; ; try++ {
-		bad := b.sshResets(ctx, m)
-		if bad == "" || try == 3 {
+		bad := ""
+		if avoided(m.Public) {
+			bad = "an address on KEVASO_E2E_AVOID_IPS: it resets SSH from here, even mid-run"
+		} else {
+			bad = b.sshResets(ctx, m)
+		}
+		if bad == "" || try == 5 {
 			return m
 		}
-		b.T.Logf("%s at %s resets SSH (%s): replacing it", m.Label, m.Public, bad)
+		// The new one is made before the old one goes, so Linode can't hand the same address back.
+		b.T.Logf("%s at %s: %s; replacing it (the new one made first)", m.Label, m.Public, bad)
 		replacing.Lock()
 		next := b.Create(ctx, fmt.Sprintf("%s-%d", role, try+1)) // labels are unique
 		b.Destroy(ctx, m)
@@ -231,6 +237,21 @@ func (b *Bed) CreateSteady(ctx context.Context, role string) Machine {
 		replacing.Unlock()
 		m = next
 	}
+}
+
+// DefaultAvoidIPs are public addresses Linode hands out again and again that reset SSH from the
+// machine running the tests, at any time, not only at boot (seen in every run with an SSH reset
+// in the 2026-11 campaign): KEVASO_E2E_AVOID_IPS replaces the list (comma- or space-separated;
+// set and empty: none).
+var DefaultAvoidIPs = []string{"172.105.97.156"}
+
+// avoided reports whether ip is on the list of addresses a run doesn't keep.
+func avoided(ip string) bool {
+	list := DefaultAvoidIPs
+	if v, ok := os.LookupEnv("KEVASO_E2E_AVOID_IPS"); ok {
+		list = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' })
+	}
+	return ip != "" && slices.Contains(list, ip)
 }
 
 var replacing sync.Mutex
