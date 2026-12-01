@@ -13,7 +13,7 @@ import (
 )
 
 // TestMacWorkerJoinsALinodeCluster: this Mac is a worker of a cluster whose control plane is one
-// Linode (core's ADR 0012). It proves the Mac joins through kvoadm host add (launchd, the signed
+// Linode (core's ADR 0012). It proves the Mac joins through kvoadm worker install (launchd, the signed
 // darwin kevasod), reports the tart runtime, gets a mesh address on a utun, and that the Mac and
 // the Linode reach each other over the mesh. With KEVASO_MAC_IMAGE (a macOS image already pulled)
 // it also runs a macOS silo and execs in it.
@@ -50,13 +50,14 @@ func TestMacWorkerJoinsALinodeCluster(t *testing.T) {
 	k := &kit{T: t, Ctx: ctx, Bin: t.TempDir(), Kvoadm: kvoadm, Kvo: kvo}
 	c := k.Cluster()
 
-	out := c.MustKvoadm(append([]string{"init", "root@" + cp.Public, "--external-ip", cp.Public, "--kevasod", klinux, "--name", "cp", "--cluster", "mac",
-		"--api-server", "https://" + cp.Public + ":6443"}, b.SSHFlags()...)...)
+	c.MustKvoadm(initArgs(b.Key, "mac")...)
+	out := c.MustKvoadm(append(systemInstallArgs("root@"+cp.Public, "--external-ip", cp.Public, "--kevasod", klinux, "--name", "cp",
+		"--api-server", "https://"+cp.Public+":6443"), b.SSHFlags()...)...)
 	if !strings.Contains(out, "KVR1-") {
 		t.Fatalf("no recovery key printed:\n%s", out)
 	}
-	t.Log(c.MustKvoadm("host", "add", user+"@127.0.0.1", "--name", "mac", "--kevasod", kdarwin, "--internal-ip", lan, "--behind-nat",
-		"--ssh-key", key, "--accept-host-key-on-first-use"))
+	t.Log(c.MustKvoadm(workerInstallArgs(user+"@127.0.0.1", "--name", "mac", "--kevasod", kdarwin, "--internal-ip", lan, "--behind-nat",
+		"--ssh-key", key, "--accept-host-key-on-first-use")...))
 
 	type host struct {
 		Status struct {
@@ -103,7 +104,7 @@ func TestMacWorkerJoinsALinodeCluster(t *testing.T) {
 		return
 	}
 	c.MustKvo("apiVersion: kevaso/v1\nkind: Namespace\nmetadata: { name: mac }\n", "apply", "-f", "-")
-	c.MustKvo("apiVersion: kevaso/v1\nkind: Silo\nmetadata: { name: ios, namespace: mac }\nspec:\n  runtime: tart\n  container: { image: "+image+" }\n  resources: { cpu: 4, memory: 8Gi }\n", "apply", "-f", "-")
+	c.MustKvo("apiVersion: kevaso/v1\nkind: Silo\nmetadata: { name: ios, namespace: mac }\nspec:\n  runtime: tart\n  container: { image: "+image+" }\n  resources: { requests: { cpu: 4, memory: 8Gi } }\n", "apply", "-f", "-")
 	eventually(t, "the macOS silo Running", 12*time.Minute, func() (bool, string) {
 		o, _ := c.Kvo("", "get", "silo", "ios", "-n", "mac", "-o", "json")
 		return strings.Contains(o, `"phase": "Running"`), o
@@ -115,7 +116,7 @@ func TestMacWorkerJoinsALinodeCluster(t *testing.T) {
 	// Two at a time (Apple's licence): a second silo runs, a third waits with the reason, and
 	// runs once one of the first two is deleted. Memory is not what stops it (3 x 8Gi fits).
 	silo := func(name string) string {
-		return "apiVersion: kevaso/v1\nkind: Silo\nmetadata: { name: " + name + ", namespace: mac }\nspec:\n  runtime: tart\n  container: { image: " + image + " }\n  resources: { cpu: 3, memory: 8Gi }\n"
+		return "apiVersion: kevaso/v1\nkind: Silo\nmetadata: { name: " + name + ", namespace: mac }\nspec:\n  runtime: tart\n  container: { image: " + image + " }\n  resources: { requests: { cpu: 3, memory: 8Gi } }\n"
 	}
 	c.MustKvo(silo("ios2"), "apply", "-f", "-")
 	eventually(t, "a second macOS silo Running", 12*time.Minute, func() (bool, string) {

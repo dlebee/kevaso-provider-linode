@@ -5,7 +5,7 @@
 // loses the control plane keeps its last desired state and stops nothing but the silos that asked
 // (onControlPlaneLoss: Stop, after their after); an opted-in Stop silo is started elsewhere only
 // after its host reports FenceStopped, otherwise a person runs kvo move --confirm-fenced, and
-// never twice; starting a cluster is explicit (kvoadm init); a worker holds when a
+// never twice; starting a cluster is explicit (kvoadm system install); a worker holds when a
 // control plane is older than what it last saw, but a deliberate restore is a new history.
 //
 // One cluster of five nanodes, made once; each part is a subtest that can run alone, and leaves
@@ -118,26 +118,23 @@ func newHA3(t *testing.T, ctx context.Context, b *bed) *ha3 {
 	kevasod := h.kevasod(haVersion)
 	start := time.Now()
 	m := h.ms["cp1"]
-	out := h.mustKvoadm("", append([]string{"init", "root@" + m.Public, "--external-ip", m.Public, "--kevasod", kevasod, "--name", "cp1", "--cluster", "ha3",
-		"--store", "etcd", "--api-server", "https://" + m.Public + ":6443"}, h.ssh...)...)
+	h.mustKvoadm("", initArgs(b.Key, "ha3")...)
+	out := h.mustKvoadm("", append(systemInstallArgs("root@"+m.Public, "--external-ip", m.Public, "--kevasod", kevasod, "--name", "cp1",
+		"--store", "etcd", "--api-server", "https://"+m.Public+":6443"), h.ssh...)...)
 	key := regexp.MustCompile(`KVR1-[A-Z0-9-]+`).FindString(out)
 	if key == "" || !strings.Contains(out, "cluster ha3 created on this host") {
-		t.Fatalf("kvoadm init: no recovery key, or no cluster record:\n%s", redact(out))
+		t.Fatalf("kvoadm system install: no recovery key, or no cluster record:\n%s", redact(out))
 	}
 	if err := os.WriteFile(h.recv, []byte(key+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("kvoadm init:\n%s", redact(out))
+	t.Logf("kvoadm system install:\n%s", redact(out))
 	for _, w := range []string{"w1", "w2"} {
 		m := h.ms[w]
-		t.Log(h.mustKvoadm("", append([]string{"host", "add", "root@" + m.Public, "--external-ip", m.Public, "--kevasod", kevasod, "--name", w,
-			"--install", "worker", "--runtime", "docker", "--region", b.Region, "--label", "kvt/host=" + w}, h.ssh...)...))
+		t.Log(h.mustKvoadm("", append(workerInstallArgs("root@"+m.Public, "--external-ip", m.Public, "--kevasod", kevasod, "--name", w,
+			"--runtime", "docker", "--region", b.Region, "--label", "kvt/host="+w), h.ssh...)...))
 	}
-	for _, n := range []string{"cp2", "cp3"} {
-		m := h.ms[n]
-		t.Log(h.mustKvoadm("", append([]string{"host", "add", "root@" + m.Public, "--external-ip", m.Public, "--kevasod", kevasod, "--name", n,
-			"--install", "control-plane"}, h.ssh...)...))
-	}
+	t.Log(h.mustKvoadm("", append(controlPlaneAddArgs(h.hostArgs("cp2", "cp3"), "--kevasod", kevasod), h.ssh...)...))
 	t.Logf("cluster made in %s", time.Since(start).Round(time.Second))
 	return h
 }
@@ -175,6 +172,15 @@ func (h *ha3) kevasod(version string) string {
 	p := h.k.Build("kevasod-"+version, "kevaso.com/core/cmd/kevasod", "linux", version)
 	h.built[version] = p
 	return p
+}
+
+// hostArgs are kvoadm's --host for the named machines, each with its public IPv4 as its external IP.
+func (h *ha3) hostArgs(names ...string) []string {
+	var out []string
+	for _, n := range names {
+		out = append(out, hostArg(n, "root@"+h.ms[n].Public, "external-ip="+h.ms[n].Public))
+	}
+	return out
 }
 
 func (h *ha3) kvoadm(stdin string, args ...string) (string, error) {
@@ -407,7 +413,7 @@ metadata: { name: ` + name + `, namespace: ` + ns + ` }
 spec:
   runtime: docker
   container: { image: docker.io/library/nginx:1.27-alpine }
-  resources: { memory: 64Mi }
+  resources: { requests: { memory: 64Mi } }
 `
 	if on != "" {
 		s += "  placement: { hostSelector: { kvt/host: " + on + " } }\n"
@@ -445,7 +451,7 @@ func (h *ha3) clearNamespace(t *testing.T, ns string) {
 			return
 		}
 	}
-	if out, err := h.kvoWithin(time.Minute, "", "delete", "namespace", ns); err != nil {
+	if out, err := h.kvoWithin(time.Minute, "", "delete", "namespace", ns, "--yes"); err != nil {
 		t.Logf("delete namespace %s: %v %s", ns, err, firstLine(out))
 	}
 }
@@ -1142,7 +1148,7 @@ func ha3Upgrade(t *testing.T, h *ha3) {
 		}
 	}()
 	start := time.Now()
-	out, err := h.kvoadm("", "upgrade", "--kevasod", to, "--ssh-key", h.b.Key, "--version", next)
+	out, err := h.kvoadm("", "upgrade", "--kevasod", to, "--version", next)
 	close(stop)
 	wg.Wait()
 	t.Logf("d: kvoadm upgrade (%s):\n%s", time.Since(start).Round(time.Second), out)
@@ -1233,8 +1239,8 @@ func ha3Wipe(t *testing.T, h *ha3) {
 	t.Logf("e: %s, %s after boot: kevasod %s\njournal:\n%s", y, time.Since(bootAt).Round(time.Second), strings.TrimSpace(state), journal)
 	refused := regexp.MustCompile(`(?i)not starting|refus|belongs to`).FindString(journal) != ""
 	says := strings.Contains(journal, "kvoadm host remove")
-	if strings.Contains(journal, "kvoadm init creates") {
-		t.Errorf("e: %s, one of three system nodes, is told to run kvoadm init (a second cluster)", y)
+	if strings.Contains(journal, "kvoadm system install creates") {
+		t.Errorf("e: %s, one of three system nodes, is told to run kvoadm system install (a second cluster)", y)
 	}
 	restarts := strings.Fields(state)
 	if len(restarts) > 1 {
@@ -1277,9 +1283,8 @@ func ha3Wipe(t *testing.T, h *ha3) {
 	t.Logf("e: kvoadm host remove %s:\n%s", y, out)
 	out = h.reset(t, y)
 	t.Logf("e: kvoadm reset %s:\n%s", y, out)
-	out = h.mustKvoadm("", append([]string{"host", "add", "root@" + h.ms[y].Public, "--external-ip", h.ms[y].Public, "--kevasod", h.kevasod(version), "--name", y,
-		"--install", "control-plane"}, h.ssh...)...)
-	t.Logf("e: kvoadm host add %s --install control-plane:\n%s", y, out)
+	out = h.mustKvoadm("", append(controlPlaneAddArgs(h.hostArgs(y), "--kevasod", h.kevasod(version)), h.ssh...)...)
+	t.Logf("e: kvoadm system add %s:\n%s", y, out)
 	h.healthy(t)
 	if out, err := h.c.KvoAt(h.url(y), "get", "silo", "steady", "-n", ns); err != nil || !strings.Contains(out, "Running") {
 		t.Errorf("e: %s after rejoining: %v %s", y, err, out)
@@ -1293,10 +1298,10 @@ func ha3Wipe(t *testing.T, h *ha3) {
 // ── f: a restore from a backup, with a silo made after it ─────────────────────────────────────
 
 // ha3Restore (f): a backup taken; a silo with a volume made after it on w1; the three system
-// nodes reset and the cluster restored from the backup (kvoadm init --restore on cp1, the other two
-// added again). The workers take the restored control plane as a new history (no hold); the silo
-// made after the backup, which the restored state doesn't know, keeps running on w1 with its
-// volume, and w1 lists it as kept.
+// nodes reset and the cluster restored from the backup (kvoadm system install --restore on cp1, the other two
+// added again). The workers take the restored control plane as a new history (no hold): it is the
+// desired state, so w1 removes the silo made after the backup, which the restored state doesn't
+// know, and keeps its local volume's data; old, in the backup, keeps running on w2.
 func ha3Restore(t *testing.T, h *ha3) {
 	const ns = "ha-f"
 	h.namespace(t, ns)
@@ -1311,11 +1316,12 @@ func ha3Restore(t *testing.T, h *ha3) {
 	file := filepath.Join(t.TempDir(), "ha3.kvb")
 	t.Log(h.mustKvoadm("", append([]string{"backup", "root@" + h.ms[lead].Public, "--output", file}, h.ssh...)...))
 
-	// After the backup: a silo with a volume, on w1.
-	h.apply(t, siloYAML(ns, "late", "w1", "volumes: [{ name: data, size: 1Gi, mountPath: /data }]"))
+	// After the backup: a silo with a volume (a local claim's), on w1.
+	h.apply(t, "apiVersion: kevaso/v1\nkind: VolumeClaim\nmetadata: { name: late-data, namespace: "+ns+" }\nspec: { class: local, size: 1Gi }\n---\n"+
+		siloYAML(ns, "late", "w1", "volumes: [{ name: data, claim: late-data, mountPath: /data }]"))
 	late := h.waitRunning(t, ns, 10*time.Minute, "late")["late"]
 	h.c.MustKvo("", "exec", "silo", "late", "-n", ns, "--", "sh", "-c", "echo kept > /data/marker && sync")
-	lateC := h.one(t, "w1", late.Metadata.UID)
+	h.one(t, "w1", late.Metadata.UID)
 	// The volume as the container has it mounted (a docker volume for the docker runtime).
 	volDir := strings.TrimSpace(h.mustSh(t, "w1", "docker inspect $(docker ps -q --filter label=kevaso.com/uid="+late.Metadata.UID+
 		" --filter label=kevaso.com/name | head -1) -f '{{range .Mounts}}{{if eq .Destination \"/data\"}}{{.Source}}{{end}}{{end}}'"))
@@ -1334,9 +1340,9 @@ func ha3Restore(t *testing.T, h *ha3) {
 	}
 	m := h.ms["cp1"]
 	start := time.Now()
-	out := h.mustKvoadm(string(key), append([]string{"init", "root@" + m.Public, "--restore", file, "--no-hosts-added", "--store", "etcd", "--kevasod", kevasod, "--name", "cp1", "--cluster", "ha3",
-		"--external-ip", m.Public, "--api-server", h.url("cp1")}, h.ssh...)...)
-	t.Logf("f: kvoadm init --restore (%s):\n%s", time.Since(start).Round(time.Second), redact(out))
+	out := h.mustKvoadm(string(key), append(systemInstallArgs("root@"+m.Public, "--restore", file, "--no-hosts-added", "--store", "etcd", "--kevasod", kevasod, "--name", "cp1",
+		"--external-ip", m.Public, "--api-server", h.url("cp1")), h.ssh...)...)
+	t.Logf("f: kvoadm system install --restore (%s):\n%s", time.Since(start).Round(time.Second), redact(out))
 	for _, w := range []string{"w1", "w2"} {
 		if !strings.Contains(out, "worker "+w+" reconnected") {
 			t.Errorf("f: the restore didn't say it reconnected %s", w)
@@ -1358,36 +1364,29 @@ func ha3Restore(t *testing.T, h *ha3) {
 	if o, err := h.c.Kvo("", "get", "silo", "late", "-n", ns); err == nil {
 		t.Fatalf("f: the restored state knows the silo made after the backup: %s", o)
 	}
-	time.Sleep(time.Minute) // a resync or two on the workers
-	if got := h.one(t, "w1", late.Metadata.UID); got != lateC {
-		t.Errorf("f: late restarted on w1: %s, was %s", got, lateC)
-	}
+	// The restored state is the desired state: w1 removes late, which it doesn't place there.
+	eventually(t, "w1 removes late (not in the restored state)", 5*time.Minute, func() (bool, string) {
+		cs, err := h.containers("w1", late.Metadata.UID)
+		return err == nil && len(cs) == 0, fmt.Sprint(cs, err)
+	})
+	time.Sleep(time.Minute) // a resync or two more: nothing else goes
 	if out, _ := h.sh("w1", "cat "+volDir+"/marker 2>&1"); !strings.Contains(out, "kept") {
-		t.Errorf("f: late's volume on w1 lost its data: %s", out)
+		t.Errorf("f: late's local volume data on w1 (%s) wasn't kept: %s", volDir, out)
 	}
 	if got := h.one(t, "w2", ss["old"].Metadata.UID); got != oldC {
 		t.Errorf("f: old (in the backup) restarted on w2: %s, was %s", got, oldC)
 	}
-	eventually(t, "w1 lists late as kept", 3*time.Minute, func() (bool, string) {
-		st, _, msg := condition(h.hosts(t)["w1"], "KeptSilos")
-		return st == "True" && strings.Contains(msg, ns+"/late"), st + " " + msg
-	})
-	if _, _, msg := condition(h.hosts(t)["w1"], "KeptSilos"); !strings.Contains(msg, late.Metadata.UID[:8]) {
-		t.Errorf("f: KeptSilos doesn't name late by its UID (%s…): %s", late.Metadata.UID[:8], msg)
-	}
-	_, _, kept := condition(h.hosts(t)["w1"], "KeptSilos")
-	t.Logf("f: workers took the restore as a new history; late kept running on w1 with its volume's data; w1 says: %s", kept)
-	j, _ := h.sh("w1", "journalctl -u kevasod --no-pager --since '-15min' | grep -i keeping | tail -3")
+	t.Log("f: workers took the restore as a new history; w1 removed late and kept its volume's data; old kept running on w2")
+	j, _ := h.sh("w1", "journalctl -u kevasod --no-pager --since '-15min' | grep -iE 'new history|doesn.t have it|wiped' | tail -5")
 	t.Logf("f: w1's journal: %s", strings.TrimSpace(j))
 
-	// The other two system nodes, added again: the cluster is whole.
+	// The other two system nodes, added again (both in one kvoadm system add): the cluster is whole.
 	for _, n := range []string{"cp2", "cp3"} {
 		if out, err := h.kvoadm("", "host", "remove", n); err != nil {
 			t.Logf("f: kvoadm host remove %s (the restored state's): %v %s", n, err, out)
 		}
-		t.Log(h.mustKvoadm("", append([]string{"host", "add", "root@" + h.ms[n].Public, "--external-ip", h.ms[n].Public, "--kevasod", kevasod, "--name", n,
-			"--install", "control-plane"}, h.ssh...)...))
 	}
+	t.Log(h.mustKvoadm("", append(controlPlaneAddArgs(h.hostArgs("cp2", "cp3"), "--kevasod", kevasod), h.ssh...)...))
 	h.healthy(t)
 	t.Log("f: cp2 and cp3 added again: three voters")
 }

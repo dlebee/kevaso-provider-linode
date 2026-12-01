@@ -13,7 +13,8 @@ import (
 
 	"github.com/linode/linodego"
 
-	"kevaso.com/core/sdk/kplugin"
+	"kevaso.com/core/sdk/driver"
+	"kevaso.com/core/sdk/ksi"
 )
 
 // Linode volumes are 10 GiB at least.
@@ -82,7 +83,7 @@ func (p *Provider) volumeLabel(name, hash string) string {
 
 // LabelFor is the Linode label EnsureVolume gives the volume v (core's ID and name): for finding
 // it in the account, and for tests.
-func (p *Provider) LabelFor(v kplugin.Volume) string { return p.volumeLabel(v.Name, identity(v.ID)) }
+func (p *Provider) LabelFor(v ksi.Volume) string { return p.volumeLabel(v.Name, identity(v.ID)) }
 
 // handle is what core keeps for a volume: LINODEID:HASH[:24].
 func handle(id int, hash string) string { return strconv.Itoa(id) + ":" + hash[:tagHash] }
@@ -118,45 +119,45 @@ func (p *Provider) owned(ctx context.Context, h string) (*linodego.Volume, int, 
 	return v, id, nil
 }
 
-// EnsureVolume implements kplugin.Volumes: the volume of identity v.ID, made if it isn't there.
+// EnsureVolume implements ksi.Controller: the volume of identity v.ID, made if it isn't there.
 // A volume already labelled as this one would be is adopted only if it carries this identity's
 // tag; otherwise the label is taken by something else, and that is refused (never shared).
-func (p *Provider) EnsureVolume(ctx context.Context, v kplugin.Volume) (kplugin.VolumeStatus, error) {
+func (p *Provider) EnsureVolume(ctx context.Context, v ksi.Volume) (ksi.VolumeStatus, error) {
 	ctx, cancel := p.bound(ctx)
 	defer cancel()
 	if v.Class != ClassBlock {
-		return kplugin.VolumeStatus{}, fmt.Errorf("storage class %s: %w", v.Class, kplugin.ErrUnsupported)
+		return ksi.VolumeStatus{}, fmt.Errorf("storage class %s: %w", v.Class, driver.ErrUnsupported)
 	}
 	if v.Region == "" {
-		return kplugin.VolumeStatus{}, fmt.Errorf("volume %s: no region", v.Name)
+		return ksi.VolumeStatus{}, fmt.Errorf("volume %s: no region", v.Name)
 	}
 	if v.ID == "" {
-		return kplugin.VolumeStatus{}, fmt.Errorf("volume %s: no ID (core sends the silo's UID and the volume's name)", v.Name)
+		return ksi.VolumeStatus{}, fmt.Errorf("volume %s: no ID (core sends the silo's UID and the volume's name)", v.Name)
 	}
 	hash := identity(v.ID)
 	label, tag := p.volumeLabel(v.Name, hash), identityTag(hash)
 	found, err := p.API.ListVolumes(ctx, filter(map[string]any{"label": label}))
 	if err != nil {
-		return kplugin.VolumeStatus{}, apiErr("list volumes", err)
+		return ksi.VolumeStatus{}, apiErr("list volumes", err)
 	}
 	for _, x := range found {
 		if x.Label != label {
 			continue
 		}
 		if !slices.Contains(x.Tags, tag) {
-			return kplugin.VolumeStatus{}, fmt.Errorf("volume %s: Linode volume %d already has its label %s but not its identity tag %s (another volume's, or made outside Kevaso): not adopting it: %w",
-				v.Name, x.ID, label, tag, kplugin.ErrConflict)
+			return ksi.VolumeStatus{}, fmt.Errorf("volume %s: Linode volume %d already has its label %s but not its identity tag %s (another volume's, or made outside Kevaso): not adopting it: %w",
+				v.Name, x.ID, label, tag, driver.ErrConflict)
 		}
 		if x.Region != v.Region {
-			return kplugin.VolumeStatus{}, fmt.Errorf("volume %s exists in %s, not %s", v.Name, x.Region, v.Region)
+			return ksi.VolumeStatus{}, fmt.Errorf("volume %s exists in %s, not %s", v.Name, x.Region, v.Region)
 		}
-		return kplugin.VolumeStatus{Handle: handle(x.ID, hash), Region: x.Region, SizeBytes: int64(x.Size) << 30}, nil
+		return ksi.VolumeStatus{Handle: handle(x.ID, hash), Region: x.Region, SizeBytes: int64(x.Size) << 30}, nil
 	}
 	x, err := p.API.CreateVolume(ctx, linodego.VolumeCreateOptions{Label: label, Region: v.Region, Size: gib(v.SizeBytes), Tags: append(slices.Clone(p.Tags), tag)})
 	if err != nil {
-		return kplugin.VolumeStatus{}, apiErr("create volume "+label, err)
+		return ksi.VolumeStatus{}, apiErr("create volume "+label, err)
 	}
-	return kplugin.VolumeStatus{Handle: handle(x.ID, hash), Region: x.Region, SizeBytes: int64(x.Size) << 30}, nil
+	return ksi.VolumeStatus{Handle: handle(x.ID, hash), Region: x.Region, SizeBytes: int64(x.Size) << 30}, nil
 }
 
 // waitVolume polls the volume until done says so, for at most d.
@@ -188,49 +189,49 @@ func attachedTo(v *linodego.Volume) int {
 	return *v.LinodeID
 }
 
-// AttachVolume implements kplugin.Volumes. Attached to another Linode: kplugin.ErrConflict (the
+// AttachVolume implements ksi.Controller. Attached to another Linode: driver.ErrConflict (the
 // control plane detaches it from there first, once that host has let go).
-func (p *Provider) AttachVolume(ctx context.Context, a kplugin.Attachment) (kplugin.AttachmentStatus, error) {
+func (p *Provider) AttachVolume(ctx context.Context, a ksi.Attachment) (ksi.AttachmentStatus, error) {
 	ctx, cancel := p.bound(ctx)
 	defer cancel()
 	lid, err := linodeID(a.Host)
 	if err != nil {
-		return kplugin.AttachmentStatus{}, err
+		return ksi.AttachmentStatus{}, err
 	}
 	v, id, err := p.owned(ctx, a.Handle)
 	if err != nil {
-		return kplugin.AttachmentStatus{}, err
+		return ksi.AttachmentStatus{}, err
 	}
 	switch at := attachedTo(v); {
 	case at == lid && v.Status == linodego.VolumeActive:
-		return kplugin.AttachmentStatus{Device: v.FilesystemPath}, nil
+		return ksi.AttachmentStatus{Device: v.FilesystemPath}, nil
 	case at != 0 && at != lid:
-		return kplugin.AttachmentStatus{}, fmt.Errorf("volume %s is attached to Linode %d: %w", v.Label, at, kplugin.ErrConflict)
+		return ksi.AttachmentStatus{}, fmt.Errorf("volume %s is attached to Linode %d: %w", v.Label, at, driver.ErrConflict)
 	case v.Status != linodego.VolumeActive && at == 0:
-		return kplugin.AttachmentStatus{}, fmt.Errorf("volume %s is %s: %w", v.Label, v.Status, kplugin.ErrInProgress)
+		return ksi.AttachmentStatus{}, fmt.Errorf("volume %s is %s: %w", v.Label, v.Status, driver.ErrInProgress)
 	case at == 0:
 		persist := true
 		if _, err := p.API.AttachVolume(ctx, id, &linodego.VolumeAttachOptions{LinodeID: lid, PersistAcrossBoots: &persist}); err != nil {
-			return kplugin.AttachmentStatus{}, apiErr("attach volume "+v.Label, err)
+			return ksi.AttachmentStatus{}, apiErr("attach volume "+v.Label, err)
 		}
 	}
 	v, done, err := p.waitVolume(ctx, id, p.dur(p.AttachWait, 20*time.Second), func(v *linodego.Volume) bool {
 		return attachedTo(v) == lid && v.Status == linodego.VolumeActive
 	})
 	if err != nil {
-		return kplugin.AttachmentStatus{}, err
+		return ksi.AttachmentStatus{}, err
 	}
 	if !done {
-		return kplugin.AttachmentStatus{}, fmt.Errorf("volume %s still attaching: %w", v.Label, kplugin.ErrInProgress)
+		return ksi.AttachmentStatus{}, fmt.Errorf("volume %s still attaching: %w", v.Label, driver.ErrInProgress)
 	}
-	return kplugin.AttachmentStatus{Device: v.FilesystemPath}, nil
+	return ksi.AttachmentStatus{Device: v.FilesystemPath}, nil
 }
 
-// DetachVolume implements kplugin.Volumes: asks for the detach from a.Host (again, if an earlier
-// ask is older than DetachRetry), waits up to DetachWait, and says kplugin.ErrInProgress if it's
+// DetachVolume implements ksi.Controller: asks for the detach from a.Host (again, if an earlier
+// ask is older than DetachRetry), waits up to DetachWait, and says driver.ErrInProgress if it's
 // not done. A volume attached to another Linode is not on a.Host: nothing is detached (audit K-037:
 // a detach only ever takes a volume off the host it names).
-func (p *Provider) DetachVolume(ctx context.Context, a kplugin.Attachment) error {
+func (p *Provider) DetachVolume(ctx context.Context, a ksi.Attachment) error {
 	ctx, cancel := p.bound(ctx)
 	defer cancel()
 	lid, err := linodeID(a.Host)
@@ -238,7 +239,7 @@ func (p *Provider) DetachVolume(ctx context.Context, a kplugin.Attachment) error
 		return err
 	}
 	v, id, err := p.owned(ctx, a.Handle)
-	if errors.Is(err, kplugin.ErrNotFound) {
+	if errors.Is(err, driver.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
@@ -268,7 +269,7 @@ func (p *Provider) DetachVolume(ctx context.Context, a kplugin.Attachment) error
 		return err
 	}
 	if !done {
-		return fmt.Errorf("volume %s still detaching: %w", v.Label, kplugin.ErrInProgress)
+		return fmt.Errorf("volume %s still detaching: %w", v.Label, driver.ErrInProgress)
 	}
 	p.forgetDetach(id)
 	return nil
@@ -280,9 +281,60 @@ func (p *Provider) forgetDetach(id int) {
 	p.mu.Unlock()
 }
 
-// DeleteVolume implements kplugin.Volumes: only a Linode volume that carries the handle's
+// GetVolume implements ksi.Controller: the Linode volume the handle names, read only (nothing is
+// made). driver.ErrNotFound when it is gone, and when a volume of that ID doesn't carry the
+// handle's identity tag (it isn't this volume's data: ErrNotThisVolume too).
+func (p *Provider) GetVolume(ctx context.Context, ref ksi.VolumeRef) (ksi.VolumeStatus, error) {
+	ctx, cancel := p.bound(ctx)
+	defer cancel()
+	if ref.Class != ClassBlock {
+		return ksi.VolumeStatus{}, fmt.Errorf("storage class %s: %w", ref.Class, driver.ErrUnsupported)
+	}
+	v, _, err := p.owned(ctx, ref.Handle)
+	if errors.Is(err, ErrNotThisVolume) {
+		return ksi.VolumeStatus{}, fmt.Errorf("%w: %w", driver.ErrNotFound, err)
+	}
+	if err != nil {
+		return ksi.VolumeStatus{}, err
+	}
+	return ksi.VolumeStatus{Handle: ref.Handle, Region: v.Region, SizeBytes: int64(v.Size) << 30}, nil
+}
+
+// ExpandVolume implements ksi.Controller: the Linode volume the handle names, resized to at least
+// sizeBytes (whole GiB, Linode's minimum at least), attached or not. Linode only grows a volume,
+// so it never shrinks; nothing is made (gone, or not this volume's: NotFound). A resize Linode is
+// still doing answers ErrInProgress, and so does the call that starts one: the next answers once
+// Linode has it active at its new size. NodeExpansion is true: the ext4 on it is Kevaso's, and the
+// host it is attached to grows it.
+func (p *Provider) ExpandVolume(ctx context.Context, ref ksi.VolumeRef, sizeBytes int64) (ksi.ExpandStatus, error) {
+	ctx, cancel := p.bound(ctx)
+	defer cancel()
+	if ref.Class != ClassBlock {
+		return ksi.ExpandStatus{}, fmt.Errorf("storage class %s: %w", ref.Class, driver.ErrUnsupported)
+	}
+	v, id, err := p.owned(ctx, ref.Handle)
+	if errors.Is(err, ErrNotThisVolume) {
+		return ksi.ExpandStatus{}, fmt.Errorf("%w: %w", driver.ErrNotFound, err)
+	}
+	if err != nil {
+		return ksi.ExpandStatus{}, err
+	}
+	if v.Status == linodego.VolumeResizing {
+		return ksi.ExpandStatus{}, fmt.Errorf("volume %s is being resized (%d GiB now): %w", v.Label, v.Size, driver.ErrInProgress)
+	}
+	want := gib(sizeBytes)
+	if v.Size >= want {
+		return ksi.ExpandStatus{SizeBytes: int64(v.Size) << 30, NodeExpansion: true}, nil
+	}
+	if err := p.API.ResizeVolume(ctx, id, want); err != nil {
+		return ksi.ExpandStatus{}, apiErr(fmt.Sprintf("resize volume %s to %d GiB", v.Label, want), err)
+	}
+	return ksi.ExpandStatus{}, fmt.Errorf("volume %s: growing from %d to %d GiB: %w", v.Label, v.Size, want, driver.ErrInProgress)
+}
+
+// DeleteVolume implements ksi.Controller: only a Linode volume that carries the handle's
 // identity tag is deleted; one that doesn't is refused, and left as it is.
-func (p *Provider) DeleteVolume(ctx context.Context, ref kplugin.VolumeRef) error {
+func (p *Provider) DeleteVolume(ctx context.Context, ref ksi.VolumeRef) error {
 	ctx, cancel := p.bound(ctx)
 	defer cancel()
 	v, id, err := p.owned(ctx, ref.Handle)

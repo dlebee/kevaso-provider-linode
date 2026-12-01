@@ -1,7 +1,7 @@
 //go:build e2e
 
 // TestProvider is the provider's own features under core's sealed model, on real Linodes, as far as
-// the token's scopes go: a control plane and two docker workers, the plugin installed with kvoadm,
+// the token's scopes go: a control plane and two docker workers, the provider applied with kvo (a Provider),
 // then
 //
 //   - addresses: each worker's externalIP as declared, its internal IP the Linode's private
@@ -37,8 +37,9 @@ import (
 
 	"github.com/linode/linodego"
 
-	"kevaso.com/core/sdk/kplugin"
+	"kevaso.com/core/sdk/ksi"
 	"kevaso.com/provider-linode/linode"
+	"kevaso.com/provider-linode/linodetest"
 )
 
 func TestProvider(t *testing.T) {
@@ -62,26 +63,16 @@ func TestProvider(t *testing.T) {
 	kevasod := h.kevasod("")
 	plugin := k.Build("kevaso-provider-linode", "kevaso.com/provider-linode/cmd/kevaso-provider-linode", "linux", "")
 	cp := h.ms["cp"]
-	t.Log(redact(h.mustKvoadm("", append([]string{"init", "root@" + cp.Public, "--external-ip", cp.Public, "--kevasod", kevasod, "--name", "cp", "--cluster", "pf",
-		"--api-server", "https://" + cp.Public + ":6443"}, h.ssh...)...)))
+	h.mustKvoadm("", initArgs(b.Key, "pf")...)
+	t.Log(redact(h.mustKvoadm("", append(systemInstallArgs("root@"+cp.Public, "--external-ip", cp.Public, "--kevasod", kevasod, "--name", "cp",
+		"--api-server", "https://"+cp.Public+":6443"), h.ssh...)...)))
 	for _, w := range []string{"w1", "w2"} {
 		m := h.ms[w]
-		t.Log(h.mustKvoadm("", append([]string{"host", "add", "root@" + m.Public, "--external-ip", m.Public, "--kevasod", kevasod, "--name", w,
-			"--install", "worker", "--runtime", "docker", "--region", b.Region, "--label", "kvt/host=" + w}, h.ssh...)...))
+		t.Log(h.mustKvoadm("", append(workerInstallArgs("root@"+m.Public, "--external-ip", m.Public, "--kevasod", kevasod, "--name", w,
+			"--runtime", "docker", "--region", b.Region, "--label", "kvt/host="+w), h.ssh...)...))
 	}
 	labelPrefix := b.Tag + "-"
-	cfgFile := filepath.Join(t.TempDir(), "linode.json")
-	_ = os.WriteFile(cfgFile, []byte(fmt.Sprintf(`{"tags": [%q], "labelPrefix": %q}`, b.Tag, labelPrefix)), 0o644)
-	h.c.MustKvo("", "create", "clustersecret", "linode", "--from-file", "token="+tokenFile)
-	h.c.MustKvo(grantClusterSecrets("linode", "linode"), "apply", "-f", "-")
-	t.Log(h.mustKvoadm("", append([]string{"plugin", "install", "root@" + cp.Public, "--name", "linode", "--binary", plugin, "--manifest", manifestFile(t),
-		"--cluster-secret", "linode", "--config", cfgFile}, h.ssh...)...))
-	nodeCfg := filepath.Join(t.TempDir(), "node.json")
-	_ = os.WriteFile(nodeCfg, []byte(fmt.Sprintf(`{"region": %q}`, b.Region)), 0o644)
-	for _, w := range []string{"w1", "w2"} {
-		t.Log(h.mustKvoadm("", append([]string{"plugin", "install", "root@" + h.ms[w].Public, "--name", "linode", "--binary", plugin, "--manifest", manifestFile(t),
-			"--side", "node", "--config", nodeCfg}, h.ssh...)...))
-	}
+	installLinode(t, b, h.c.Kvo, plugin, cp, "w1", "w2")
 
 	t.Run("addresses", func(t *testing.T) { pfAddresses(t, h) })
 	t.Run("volumes", func(t *testing.T) { pfVolumes(t, h, labelPrefix) })
@@ -211,11 +202,11 @@ spec:
   runtime: docker
   availability: { onHostLoss: Recreate } # a container moves only as a fresh copy (--recreate)
   container: { image: docker.io/library/nginx:1.27-alpine }
-  resources: { memory: 64Mi }
+  resources: { requests: { memory: 64Mi } }
   volumes:
 `
 	for _, v := range vols {
-		s += "    - { name: " + v + ", class: linode-block, size: 10Gi, mountPath: /" + v + " }\n"
+		s += "    - { name: " + v + ", claim: " + v + ", mountPath: /" + v + " }\n" // each its claim's (claimYAML)
 	}
 	return s
 }
@@ -225,15 +216,18 @@ func pfVolumes(t *testing.T, h *ha3, labelPrefix string) {
 	h.namespace(t, ns)
 	ctx := h.ctx
 
-	// Admission refuses a volume whose label would be cut (core's half of K-035).
-	long := strings.Replace(dbYAML(ns, "data"), "name: db,", "name: a-silo-name-this-long,", 1)
+	// Admission refuses a claim whose volume's label would be cut (core's half of K-035).
+	long := claimYAML(ns, "a-claim-name-this-long-for-a-label", "10Gi")
 	if out, err := h.c.Kvo(long, "apply", "-f", "-"); err == nil || !strings.Contains(out, "shorten") {
 		t.Errorf("a volume label too long: %v %s", err, out)
 	} else {
 		t.Logf("too long a label, refused: %s", firstLine(out))
 	}
+	kvo := func(args ...string) (string, error) { return h.c.Kvo("", args...) }
 
-	// Two volumes, two Linode volumes, each with its identity, attached to the silo's host.
+	// Two volumes, two Linode volumes, each with its identity (its claim's), attached to the
+	// silo's host.
+	h.apply(t, claimYAML(ns, "data", "10Gi")+"---\n"+claimYAML(ns, "wal", "10Gi"))
 	h.apply(t, dbYAML(ns, "data", "wal"))
 	var s volView
 	eventually(t, "db running with both volumes mounted", 10*time.Minute, func() (bool, string) {
@@ -300,10 +294,25 @@ func pfVolumes(t *testing.T, h *ha3, labelPrefix string) {
 	}
 	t.Log("moved: the same two Linode volumes, now on " + other + ", with their data")
 
-	// A label taken by a volume Kevaso didn't make: refused, never adopted.
+	// A label taken by a volume Kevaso didn't make: refused, never adopted. The claim's Volume is
+	// made at Linode only once a silo uses it, so the label (from the claim: its ID CLAIMUID/logs,
+	// its name kvo-NS-logs-UID[:5]) is taken first.
 	p := &linode.Provider{LabelPrefix: labelPrefix}
-	s, _ = h.volSilo(ns, "db")
-	label := p.LabelFor(kplugin.Volume{ID: s.Metadata.UID + "/logs", Name: "kvo-" + ns + "-db-logs-" + s.Metadata.UID[:5]})
+	h.apply(t, claimYAML(ns, "logs", "10Gi"))
+	var uid string // the claim's: its Volume's ID at Linode is UID/logs
+	if out, err := h.c.Kvo("", "get", "volumeclaim", "logs", "-n", ns, "-o", "json"); err == nil {
+		if l, err := decodeList[struct {
+			Metadata struct {
+				UID string `json:"uid"`
+			} `json:"metadata"`
+		}](out); err == nil && len(l) == 1 {
+			uid = l[0].Metadata.UID
+		}
+	}
+	if len(uid) < 5 {
+		t.Fatalf("claim logs: no UID (%q)", uid)
+	}
+	label := p.LabelFor(ksi.Volume{ID: uid + "/logs", Name: "kvo-" + ns + "-logs-" + uid[:5]})
 	squat, err := h.b.API.CreateVolume(ctx, linodego.VolumeCreateOptions{Label: label, Region: h.b.Region, Size: 10, Tags: []string{h.b.Tag}})
 	if err != nil {
 		t.Fatalf("a volume labelled %s: %v", label, err)
@@ -341,8 +350,8 @@ func pfVolumes(t *testing.T, h *ha3, labelPrefix string) {
 	})
 	t.Log("once the hand-made volume was gone, logs got a volume of its own")
 
-	// wal out of the spec: unmounted and detached, its Linode volume kept until the silo is deleted
-	// (core #14: a volume taken out of the spec is kept, never deleted on its own); data's untouched.
+	// wal out of the spec: unmounted and detached; its Linode volume is its claim's, so it stays
+	// (nothing of the silo's says "kept" any more: the claim holds it); data's untouched.
 	h.apply(t, dbYAML(ns, "data", "logs"))
 	walID := strings.Split(handles["wal"], ":")[0]
 	// A container's mounts can't change: core keeps wal mounted until the container is made again,
@@ -371,9 +380,9 @@ func pfVolumes(t *testing.T, h *ha3, labelPrefix string) {
 			if s.Status.Host != "" {
 				mounts, _ = h.sh(s.Status.Host, "findmnt -rn -o TARGET | grep '/wal$' || echo 'wal not mounted'")
 			}
-			keptInStatus := false
+			keptInStatus := claimVolume(kvo, ns, "wal") != "" // its claim still holds its Volume
 			for _, v := range s.Status.Volumes {
-				keptInStatus = keptInStatus || (v.Name == "wal" && !v.Mounted && strings.Contains(v.Message, "kept"))
+				keptInStatus = keptInStatus && (v.Name != "wal" || !v.Mounted)
 			}
 			return strings.Contains(fmt.Sprint(ids), walID+" attached=false") && strings.Contains(mounts, "wal not mounted") && keptInStatus,
 				fmt.Sprintf("Linode %v; status.volumes %+v; on %s: %s", ids, s.Status.Volumes, s.Status.Host, strings.TrimSpace(mounts))
@@ -386,21 +395,34 @@ func pfVolumes(t *testing.T, h *ha3, labelPrefix string) {
 		t.Errorf("data after wal's removal: %q", got)
 	}
 	if walKept {
-		t.Log("wal dropped, db reset: unmounted on the worker, its Linode volume detached and kept (status says so); data's kept with its data")
+		t.Log("wal dropped, db reset: unmounted on the worker, its Linode volume detached and kept (its claim holds it); data's kept with its data")
 	}
 
-	// Deleted with the silo, and only then.
+	// The silo deleted: its claims' volumes stay (detached); deleting the claims, then their
+	// Released Volumes (Retain), deletes them at Linode, and only then.
 	before := h.runVolumes(t)
 	time.Sleep(30 * time.Second)
 	if now := h.runVolumes(t); len(now) != len(before) {
 		t.Errorf("volumes changed with nothing asked: %v → %v", keys(before), keys(now))
 	}
 	h.c.MustKvo("", "delete", "silo", "db", "-n", ns)
-	eventually(t, "db's Linode volumes deleted with it", 10*time.Minute, func() (bool, string) {
+	eventually(t, "db gone, its claims' Linode volumes detached and kept", 10*time.Minute, func() (bool, string) {
+		_, err := h.c.Kvo("", "get", "silo", "db", "-n", ns)
+		now := h.runVolumes(t)
+		attached := 0
+		for _, v := range now {
+			if v.LinodeID != nil {
+				attached++
+			}
+		}
+		return err != nil && len(now) == len(before) && attached == 0, fmt.Sprintf("silo err=%v volumes=%v attached=%d", err, keys(now), attached)
+	})
+	dropClaims(t, kvo, ns, "data", "wal", "logs")
+	eventually(t, "the claims' Linode volumes deleted with their Volumes", 10*time.Minute, func() (bool, string) {
 		now := h.runVolumes(t)
 		return len(now) == 0, fmt.Sprint(keys(now))
 	})
-	t.Log("db deleted: its Linode volumes went with it")
+	t.Log("db deleted: its claims' Linode volumes stayed; deleting the claims and their Volumes deleted them")
 }
 
 func keys[V any](m map[string]V) []string {
@@ -448,8 +470,10 @@ func pfRules(t *testing.T, h *ha3) {
 	t.Log("[external] answers from here; [internal] answers from w2 on the private address, not on the public one")
 
 	// Every TCP listener on every machine, from here: only SSH, the API on the control plane, and
-	// the one [external] port answer.
-	allowed := map[string][]string{"cp": {"22", "6443"}, "w1": {"22", "18080"}, "w2": {"22"}}
+	// the one [external] port answer. On the control plane, the test's own HTTP server for the
+	// provider's build answers too (linodetest.ServePort): it isn't Kevaso's, and stays up for any
+	// host that fetches the build later.
+	allowed := map[string][]string{"cp": {"22", "6443", strconv.Itoa(linodetest.ServePort)}, "w1": {"22", "18080"}, "w2": {"22"}}
 	for _, n := range []string{"cp", "w1", "w2"} {
 		m := h.ms[n]
 		out := h.mustSh(t, n, "ss -Hltn | awk '{print $4}'")

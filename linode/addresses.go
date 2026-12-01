@@ -9,7 +9,10 @@ import (
 
 	"github.com/linode/linodego"
 
-	"kevaso.com/core/sdk/kplugin"
+	"kevaso.com/core/sdk/driver"
+	"kevaso.com/core/sdk/kai"
+	"kevaso.com/core/sdk/khi"
+	"kevaso.com/core/sdk/klbi"
 	"kevaso.com/provider-linode/dcid"
 )
 
@@ -22,27 +25,27 @@ import (
 // handleReserved starts the handle of a reserved address.
 const handleReserved = "reserved:"
 
-// ReserveAddress implements kplugin.Addresses.
-func (p *Provider) ReserveAddress(ctx context.Context, r kplugin.AddressReservation) (kplugin.AddressStatus, error) {
+// ReserveAddress implements kai.Addresses.
+func (p *Provider) ReserveAddress(ctx context.Context, r kai.AddressReservation) (kai.AddressStatus, error) {
 	ctx, cancel := p.bound(ctx)
 	defer cancel()
 	if r.Class != ClassSharedIP {
-		return kplugin.AddressStatus{}, fmt.Errorf("class %s holds no address apart from its load balancer: %w", r.Class, kplugin.ErrUnsupported)
+		return kai.AddressStatus{}, fmt.Errorf("class %s holds no address apart from its load balancer: %w", r.Class, driver.ErrUnsupported)
 	}
-	if _, err := settings(kplugin.OnIP, r.Annotations); err != nil {
-		return kplugin.AddressStatus{}, err
+	if _, err := settings(klbi.OnIP, r.Annotations); err != nil {
+		return kai.AddressStatus{}, err
 	}
 	if r.Family == "IPv6" { // refused at apply (Networking declares no IPv6 Provider IPs)
-		return kplugin.AddressStatus{}, fmt.Errorf("linode can't float an IPv6 address: %s: %w", NoProviderIPv6, kplugin.ErrUnsupported)
+		return kai.AddressStatus{}, fmt.Errorf("linode can't float an IPv6 address: %s: %w", NoProviderIPv6, driver.ErrUnsupported)
 	}
 	if r.Address != "" {
-		return kplugin.AddressStatus{}, fmt.Errorf("a Provider IP is reserved by Linode: it can't be asked for an address (%s)", r.Address)
+		return kai.AddressStatus{}, fmt.Errorf("a Provider IP is reserved by Linode: it can't be asked for an address (%s)", r.Address)
 	}
 	if r.Region == "" {
-		return kplugin.AddressStatus{}, fmt.Errorf("reserving a Provider IP needs a region")
+		return kai.AddressStatus{}, fmt.Errorf("reserving a Provider IP needs a region")
 	}
 	if _, ok := dcid.IDs[r.Region]; !ok {
-		return kplugin.AddressStatus{}, fmt.Errorf("region %s: Linode has no BGP failover there, so a shared IP can't follow a silo (regions: %s)", r.Region, strings.Join(dcid.Regions(), ", "))
+		return kai.AddressStatus{}, fmt.Errorf("region %s: Linode has no BGP failover there, so a shared IP can't follow a silo (regions: %s)", r.Region, strings.Join(dcid.Regions(), ", "))
 	}
 	// A reserved IP carries no label to find it again by, so the same ID asking again gets what
 	// this process reserved for it (core writes it to the IP's status at once; a crash between the
@@ -54,45 +57,45 @@ func (p *Provider) ReserveAddress(ctx context.Context, r kplugin.AddressReservat
 	}
 	ip, err := p.API.ReserveIPAddress(ctx, linodego.ReserveIPOptions{Region: r.Region})
 	if err != nil {
-		return kplugin.AddressStatus{}, apiErr("reserve an IPv4 in "+r.Region+" (reserved IPs may need enabling on the account)", err)
+		return kai.AddressStatus{}, apiErr("reserve an IPv4 in "+r.Region+" (reserved IPs may need enabling on the account)", err)
 	}
-	st := kplugin.AddressStatus{Address: ip.Address, Region: ip.Region, Handle: handleReserved + ip.Address}
+	st := kai.AddressStatus{Address: ip.Address, Region: ip.Region, Handle: handleReserved + ip.Address}
 	if p.reservedFor == nil {
-		p.reservedFor = map[string]kplugin.AddressStatus{}
+		p.reservedFor = map[string]kai.AddressStatus{}
 	}
 	p.reservedFor[r.ID] = st
 	return st, nil
 }
 
-// ReleaseAddress implements kplugin.Addresses.
-func (p *Provider) ReleaseAddress(ctx context.Context, ref kplugin.AddressRef) error {
+// ReleaseAddress implements kai.Addresses.
+func (p *Provider) ReleaseAddress(ctx context.Context, ref kai.AddressRef) error {
 	ctx, cancel := p.bound(ctx)
 	defer cancel()
 	switch ref.Class {
 	case ClassNodeBalancer:
 		// A NodeBalancer's address is its own: letting it go is the service leaving it (what
 		// core's conformance kit, from before networking v2, still asks this way).
-		return p.DeleteLoadBalancer(ctx, kplugin.LoadBalancerRef{Class: ref.Class, ID: ref.ID})
+		return p.DeleteLoadBalancer(ctx, klbi.LoadBalancerRef{Class: ref.Class, ID: ref.ID})
 	case ClassSharedIP:
 	default:
-		return fmt.Errorf("class %s: %w", ref.Class, kplugin.ErrUnsupported)
+		return fmt.Errorf("class %s: %w", ref.Class, driver.ErrUnsupported)
 	}
 	addr := ref.Address
 	if addr == "" {
 		_, addr, _ = strings.Cut(ref.Handle, ":")
 	}
 	if addr == "" {
-		return kplugin.ErrNotFound
+		return driver.ErrNotFound
 	}
 	if err := p.unshare(ctx, addr); err != nil {
-		if errors.Is(err, kplugin.ErrNotFound) {
-			return kplugin.ErrNotFound
+		if errors.Is(err, driver.ErrNotFound) {
+			return driver.ErrNotFound
 		}
 		return err
 	}
 	if err := p.API.DeleteReservedIPAddress(ctx, addr); err != nil {
 		if isNotFound(err) {
-			return kplugin.ErrNotFound
+			return driver.ErrNotFound
 		}
 		return apiErr("release reserved IP "+addr, err)
 	}
@@ -128,7 +131,7 @@ func (p *Provider) kevasos(ctx context.Context, ip *linodego.InstanceIP) (bool, 
 // assignIfUnassigned gives a reserved address nobody has yet to the first backend host, so it can
 // be shared from there with the region's others (a shared IPv4 is one Linode's, shared with the
 // rest).
-func (p *Provider) assignIfUnassigned(ctx context.Context, ip *linodego.InstanceIP, backend kplugin.HostInfo) (int, error) {
+func (p *Provider) assignIfUnassigned(ctx context.Context, ip *linodego.InstanceIP, backend khi.HostInfo) (int, error) {
 	if ip.LinodeID != 0 {
 		return ip.LinodeID, nil
 	}
@@ -144,7 +147,7 @@ func (p *Provider) assignIfUnassigned(ctx context.Context, ip *linodego.Instance
 				"shares against that Linode's IPv4 limit, and each Provider IP is shared with every Linode in its region, "+
 				"so the limit must be at least 1 plus the region's Provider IPs. "+
 				"Ask Linode support to allow more IPv4 addresses per Linode on this account: %w",
-				backend.Name, id, ip.Address, kplugin.ErrConflict)
+				backend.Name, id, ip.Address, driver.ErrConflict)
 		}
 		return 0, apiErr(fmt.Sprintf("assign %s to Linode %d", ip.Address, id), err)
 	}

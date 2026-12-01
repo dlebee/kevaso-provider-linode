@@ -26,6 +26,12 @@ var (
 	newKit     = linodetest.NewKit
 	lookup     = linodetest.Lookup
 	eventually = linodetest.Eventually
+
+	initArgs            = linodetest.InitArgs
+	systemInstallArgs   = linodetest.SystemInstallArgs
+	workerInstallArgs   = linodetest.WorkerInstallArgs
+	controlPlaneAddArgs = linodetest.ControlPlaneAddArgs
+	hostArg             = linodetest.HostArg
 )
 
 func decodeList[T any](out string) ([]T, error) { return linodetest.DecodeList[T](out) }
@@ -58,7 +64,7 @@ func TestLeftovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("instances, volumes, NodeBalancers, domains, firewalls, VPCs labelled kvt-/kevaso-e2e-: %d %v", len(left), left)
+	t.Logf("instances, volumes, NodeBalancers, domains, firewalls, VPCs, buckets, Object Storage keys labelled kvt-/kevaso-e2e-: %d %v", len(left), left)
 	t.Logf("reserved IPv4 addresses in the account: %d", reserved)
 	extras, others, err := b.Extras(ctx)
 	if err != nil {
@@ -70,13 +76,98 @@ func TestLeftovers(t *testing.T) {
 	}
 }
 
-// manifestFile is the plugin's manifest (kvoadm plugin install --manifest): where its volumes'
-// devices are, which kevasod checks its answers against (core's K-038).
-func manifestFile(t *testing.T) string {
+// repoFile is a file of this repository, from test/e2e.
+func repoFile(t *testing.T, name string) string {
 	t.Helper()
-	p, err := filepath.Abs(filepath.Join("..", "..", "kevaso-plugin.json"))
+	p, err := filepath.Abs(filepath.Join("..", "..", name))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// installLinode installs this repo's provider the way a cluster admin does: the token as the
+// Secret linode in kevaso-system (by path: never read here), then kvo apply -f of provider.yaml
+// with binary served from serve (the system node), its config the run's tags, label prefix and
+// region; then the block StorageClass, linode-block (examples/storageclass.yaml). It waits until
+// the node side is Registered on each of workers and the controller side is active.
+func installLinode(t *testing.T, b *bed, kvo func(stdin string, args ...string) (string, error), binary string, serve machine, workers ...string) {
+	t.Helper()
+	b.InstallProvider(kvo, linodetest.Provider{
+		Manifest:    repoFile(t, "provider.yaml"),
+		Binary:      binary,
+		Config:      map[string]string{"tags": b.Tag, "labelPrefix": b.Tag + "-", "region": b.Region},
+		Secret:      "linode",
+		SecretFiles: map[string]string{"token": os.Getenv("KEVASO_LINODE_TOKEN_FILE")},
+		Serve:       serve,
+		Workers:     workers,
+	})
+	if out, err := kvo("", "apply", "-f", repoFile(t, filepath.Join("examples", "storageclass.yaml"))); err != nil {
+		t.Fatalf("kvo apply -f examples/storageclass.yaml: %v\n%s", err, out)
+	}
+}
+
+// claimYAML is a VolumeClaim on linode-block, made before the silo that names it
+// (spec.volumes[].claim): a provider's class takes no inline volume (core b1425e6e). ns "" leaves
+// the namespace to kvo apply -n.
+func claimYAML(ns, name, size string) string {
+	meta := "{ name: " + name + " }"
+	if ns != "" {
+		meta = "{ name: " + name + ", namespace: " + ns + " }"
+	}
+	return "apiVersion: kevaso/v1\nkind: VolumeClaim\nmetadata: " + meta + "\nspec: { class: linode-block, size: " + size + " }\n"
+}
+
+// statusOf reads one object's status (kvo get KIND NAME [-n NS] -o json) into a fresh T.
+func statusOf[T any](kvo func(args ...string) (string, error), args ...string) (T, string) {
+	var zero T
+	out, err := kvo(append(append([]string{"get"}, args...), "-o", "json")...)
+	if err != nil {
+		return zero, out
+	}
+	l, err := decodeList[struct {
+		Status T `json:"status"`
+	}](out)
+	if err != nil || len(l) != 1 {
+		return zero, out
+	}
+	return l[0].Status, out
+}
+
+// claimVolume is the Volume claim name of ns is bound to ("" while it isn't).
+func claimVolume(kvo func(args ...string) (string, error), ns, name string) string {
+	st, _ := statusOf[struct {
+		Volume string `json:"volume"`
+	}](kvo, "volumeclaim", name, "-n", ns)
+	return st.Volume
+}
+
+// dropClaims deletes the claims of ns, as a user does once their silos are gone: on linode-block
+// (no StorageClass object: reclaimPolicy Retain) each Volume is then Released, its data kept, and
+// kvo delete volume deletes it at Linode. It waits for each step.
+func dropClaims(t *testing.T, kvo func(args ...string) (string, error), ns string, claims ...string) {
+	t.Helper()
+	vols := map[string]string{}
+	for _, c := range claims {
+		v := claimVolume(kvo, ns, c)
+		if v == "" {
+			t.Fatalf("claim %s/%s isn't bound to a Volume", ns, c)
+		}
+		vols[c] = v
+		if out, err := kvo("delete", "volumeclaim", c, "-n", ns); err != nil {
+			t.Fatalf("kvo delete volumeclaim %s -n %s: %v\n%s", c, ns, err, out)
+		}
+	}
+	for c, v := range vols {
+		linodetest.Eventually(t, "Volume "+v+" Released (claim "+c+" deleted, Retain)", 3*time.Minute, func() (bool, string) {
+			st, out := statusOf[struct {
+				Phase string `json:"phase"`
+			}](kvo, "volume", v)
+			return st.Phase == "Released", st.Phase + " " + firstLine(out)
+		})
+		if out, err := kvo("delete", "volume", v); err != nil {
+			t.Fatalf("kvo delete volume %s: %v\n%s", v, err, out)
+		}
+	}
+	t.Logf("claims %v of %s deleted; their Volumes Released, then deleted: %v", claims, ns, vols)
 }

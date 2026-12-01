@@ -71,15 +71,16 @@ func TestTwoMacWorkersShareALinodeCluster(t *testing.T) {
 	cp := b.Create(ctx, "cp")
 	k := &kit{T: t, Ctx: ctx, Bin: t.TempDir(), Kvoadm: kvoadm, Kvo: kvo}
 	c := k.Cluster()
-	out := c.MustKvoadm(append([]string{"init", "root@" + cp.Public, "--external-ip", cp.Public, "--kevasod", klinux, "--name", "cp", "--cluster", "macs",
-		"--api-server", "https://" + cp.Public + ":6443"}, b.SSHFlags()...)...)
+	c.MustKvoadm(initArgs(b.Key, "macs")...)
+	out := c.MustKvoadm(append(systemInstallArgs("root@"+cp.Public, "--external-ip", cp.Public, "--kevasod", klinux, "--name", "cp",
+		"--api-server", "https://"+cp.Public+":6443"), b.SSHFlags()...)...)
 	if !strings.Contains(out, "KVR1-") {
 		t.Fatalf("no recovery key printed:\n%s", out)
 	}
-	t.Log(c.MustKvoadm("host", "add", user+"@127.0.0.1", "--name", "mac", "--kevasod", kdarwin, "--internal-ip", lan, "--behind-nat",
-		"--ssh-key", key, "--accept-host-key-on-first-use"))
-	t.Log(c.MustKvoadm("host", "add", user2+"@"+addr2, "--name", "mac2", "--kevasod", kdarwin, "--internal-ip", lan2, "--behind-nat",
-		"--ssh-key", key2, "--accept-host-key-on-first-use"))
+	t.Log(c.MustKvoadm(workerInstallArgs(user+"@127.0.0.1", "--name", "mac", "--kevasod", kdarwin, "--internal-ip", lan, "--behind-nat",
+		"--ssh-key", key, "--accept-host-key-on-first-use")...))
+	t.Log(c.MustKvoadm(workerInstallArgs(user2+"@"+addr2, "--name", "mac2", "--kevasod", kdarwin, "--internal-ip", lan2, "--behind-nat",
+		"--ssh-key", key2, "--accept-host-key-on-first-use")...))
 
 	type host struct {
 		Status struct {
@@ -120,7 +121,7 @@ func TestTwoMacWorkersShareALinodeCluster(t *testing.T) {
 	// Four silos, two per Mac; a fifth waits for a slot.
 	c.MustKvo("apiVersion: kevaso/v1\nkind: Namespace\nmetadata: { name: mac }\n", "apply", "-f", "-")
 	silo := func(name string) string {
-		return "apiVersion: kevaso/v1\nkind: Silo\nmetadata: { name: " + name + ", namespace: mac }\nspec:\n  runtime: tart\n  container: { image: " + image + " }\n  resources: { cpu: 3, memory: 6Gi }\n"
+		return "apiVersion: kevaso/v1\nkind: Silo\nmetadata: { name: " + name + ", namespace: mac }\nspec:\n  runtime: tart\n  container: { image: " + image + " }\n  resources: { requests: { cpu: 3, memory: 6Gi } }\n"
 	}
 	names := []string{"s1", "s2", "s3", "s4"}
 	apply := func(n string) { // the Nanode control plane can be slow to answer while silos start: retry

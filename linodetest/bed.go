@@ -27,7 +27,7 @@ import (
 
 // Bed is the Linode account, for the test's own machines: every resource it makes carries tag
 // (a family prefix, kvt-wk- or kvt-ha-, plus a run id) as a tag and at the start of its label, and
-// the sweep deletes only what has both (runOwns). The plugin labels and tags its volumes and
+// the sweep deletes only what has both (runOwns). The provider labels and tags its volumes and
 // NodeBalancers the same way (labelPrefix, tags). A run that died is swept by family:
 // KEVASO_E2E_SWEEP=kvt-wk- go test -tags e2e -run TestSweep (familyOwns).
 type Bed struct {
@@ -93,7 +93,7 @@ func NewBed(t *testing.T, tokenFile, prefix string) *Bed {
 	c := linodego.NewClient(&http.Client{Timeout: 60 * time.Second})
 	c.SetToken(strings.TrimSpace(string(b)))
 	c.SetRetries()
-	run := make([]byte, 3) // labels are 32 characters at most: room for the plugin's
+	run := make([]byte, 3) // labels are 32 characters at most: room for the provider's
 
 	_, _ = rand.Read(run)
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
@@ -215,11 +215,17 @@ func (b *Bed) CreateSteady(ctx context.Context, role string) Machine {
 	b.T.Helper()
 	m := b.Create(ctx, role)
 	for try := 1; ; try++ {
-		bad := b.sshResets(ctx, m)
-		if bad == "" || try == 3 {
+		bad := ""
+		if avoided(m.Public) {
+			bad = "an address on KEVASO_E2E_AVOID_IPS: it resets SSH from here, even mid-run"
+		} else {
+			bad = b.sshResets(ctx, m)
+		}
+		if bad == "" || try == 5 {
 			return m
 		}
-		b.T.Logf("%s at %s resets SSH (%s): replacing it", m.Label, m.Public, bad)
+		// The new one is made before the old one goes, so Linode can't hand the same address back.
+		b.T.Logf("%s at %s: %s; replacing it (the new one made first)", m.Label, m.Public, bad)
 		replacing.Lock()
 		next := b.Create(ctx, fmt.Sprintf("%s-%d", role, try+1)) // labels are unique
 		b.Destroy(ctx, m)
@@ -231,6 +237,21 @@ func (b *Bed) CreateSteady(ctx context.Context, role string) Machine {
 		replacing.Unlock()
 		m = next
 	}
+}
+
+// DefaultAvoidIPs are public addresses Linode hands out again and again that reset SSH from the
+// machine running the tests, at any time, not only at boot (seen in every run with an SSH reset
+// in the 2026-11 campaign): KEVASO_E2E_AVOID_IPS replaces the list (comma- or space-separated;
+// set and empty: none).
+var DefaultAvoidIPs = []string{"172.105.97.156"}
+
+// avoided reports whether ip is on the list of addresses a run doesn't keep.
+func avoided(ip string) bool {
+	list := DefaultAvoidIPs
+	if v, ok := os.LookupEnv("KEVASO_E2E_AVOID_IPS"); ok {
+		list = strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' })
+	}
+	return ip != "" && slices.Contains(list, ip)
 }
 
 var replacing sync.Mutex
@@ -371,6 +392,8 @@ type Resources struct {
 	Domains       []linodego.Domain
 	Firewalls     []linodego.Firewall
 	VPCs          []linodego.VPC
+	Buckets       []linodego.ObjectStorageBucket
+	Keys          []linodego.ObjectStorageKey
 }
 
 // Lines says what r holds, one "kind label" per resource.
@@ -394,12 +417,18 @@ func (r Resources) Lines() []string {
 	for _, v := range r.VPCs {
 		out = append(out, "VPC "+v.Label)
 	}
+	for _, bk := range r.Buckets {
+		out = append(out, fmt.Sprintf("bucket %s (%s, %d objects)", bk.Label, bk.Region, bk.Objects))
+	}
+	for _, k := range r.Keys {
+		out = append(out, "Object Storage key "+k.Label)
+	}
 	return out
 }
 
 // Owned lists the account's resources that owns says are the test's: Linodes, volumes,
 // NodeBalancers, domains (a domain by its first label, the zone being TAG.kevaso.com),
-// firewalls and VPCs.
+// firewalls, VPCs, Object Storage buckets and keys.
 func (b *Bed) Owned(ctx context.Context, owns func(label string, tags []string) bool) (ins []linodego.Instance,
 	vols []linodego.Volume, nbs []linodego.NodeBalancer, ds []linodego.Domain, err error) {
 	r, err := b.OwnedAll(ctx, owns)
@@ -461,6 +490,22 @@ func (b *Bed) OwnedAll(ctx context.Context, owns func(label string, tags []strin
 			}
 		}
 	}
+	// Buckets and keys have no tags either: by label only (objstore.go). The token may lack the
+	// scope, or the account Object Storage: then there are none of the test's.
+	if bks, e := b.API.ListObjectStorageBuckets(ctx, nil); e == nil {
+		for _, bk := range bks {
+			if owns(bk.Label, nil) {
+				r.Buckets = append(r.Buckets, bk)
+			}
+		}
+	}
+	if ks, e := b.API.ListObjectStorageKeys(ctx, nil); e == nil {
+		for _, k := range ks {
+			if owns(k.Label, nil) {
+				r.Keys = append(r.Keys, k)
+			}
+		}
+	}
 	return r, nil
 }
 
@@ -510,6 +555,18 @@ func (b *Bed) Delete(ctx context.Context, owns func(string, []string) bool) (fou
 	for _, f := range r.Firewalls {
 		found = append(found, "firewall "+f.Label)
 		_ = b.API.DeleteFirewall(ctx, f.ID) // its devices go with it
+	}
+	for _, k := range r.Keys {
+		found = append(found, "Object Storage key "+k.Label)
+		_ = b.API.DeleteObjectStorageKey(ctx, k.ID)
+	}
+	for _, bk := range r.Buckets { // emptied first: Linode refuses a bucket with objects
+		found = append(found, fmt.Sprintf("bucket %s (%d objects)", bk.Label, bk.Objects))
+		if err := b.emptyBucket(ctx, bk.Region, bk.Label); err != nil {
+			found = append(found, "emptying "+bk.Label+": "+err.Error())
+			continue
+		}
+		_ = b.API.DeleteObjectStorageBucket(ctx, bk.Region, bk.Label)
 	}
 	if len(ins) == 0 { // a VPC goes once no Linode of the run is on its subnets
 		for _, v := range r.VPCs {
@@ -623,7 +680,7 @@ func Lookup(ctx context.Context, name string) ([]string, error) {
 }
 
 // SweepFamily deletes what runs of a family that died left behind: every Linode, volume,
-// NodeBalancer and domain labelled prefix… (a family prefix such as kvt-wk- or kvt-ha-, or one
+// NodeBalancer, domain, firewall, VPC, bucket and key labelled prefix… (a family prefix such as kvt-wk- or kvt-ha-, or one
 // run's tag plus a dash) and, where tagged, carrying the family's or a run's tag (familyOwns).
 // Nothing else in the account is touched. Each provider's TestSweep calls it:
 //

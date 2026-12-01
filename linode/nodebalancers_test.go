@@ -7,19 +7,22 @@ import (
 	"strings"
 	"testing"
 
-	"kevaso.com/core/sdk/kplugin"
+	"kevaso.com/core/sdk/driver"
+	"kevaso.com/core/sdk/kai"
+	"kevaso.com/core/sdk/khi"
+	"kevaso.com/core/sdk/klbi"
 )
 
 var (
-	torA = kplugin.HostInfo{Name: "tor-a", ID: "11", Region: "ca-central", PrivateAddress: "192.168.140.7"}
-	torB = kplugin.HostInfo{Name: "tor-b", ID: "12", Region: "ca-central", PrivateAddress: "192.168.140.8"}
-	ord  = kplugin.HostInfo{Name: "ord-a", ID: "21", Region: "us-ord", PrivateAddress: "192.168.150.7"}
+	torA = khi.HostInfo{Name: "tor-a", ID: "11", Region: "ca-central", PrivateAddress: "192.168.140.7"}
+	torB = khi.HostInfo{Name: "tor-b", ID: "12", Region: "ca-central", PrivateAddress: "192.168.140.8"}
+	ord  = khi.HostInfo{Name: "ord-a", ID: "21", Region: "us-ord", PrivateAddress: "192.168.150.7"}
 )
 
-func service(id, ns, name string, ann map[string]string, ports ...int) kplugin.LoadBalancer {
-	lb := kplugin.LoadBalancer{Class: ClassNodeBalancer, ID: id, Namespace: ns, Name: name, Backends: []kplugin.HostInfo{torA}, Annotations: ann}
+func service(id, ns, name string, ann map[string]string, ports ...int) klbi.LoadBalancer {
+	lb := klbi.LoadBalancer{Class: ClassNodeBalancer, ID: id, Namespace: ns, Name: name, Backends: []khi.HostInfo{torA}, Annotations: ann}
 	for i, p := range ports {
-		lb.Ports = append(lb.Ports, kplugin.Port{Name: fmt.Sprint("p", p), Protocol: "TCP", Port: p, NodePort: 30000 + i})
+		lb.Ports = append(lb.Ports, klbi.Port{Name: fmt.Sprint("p", p), Protocol: "TCP", Port: p, NodePort: 30000 + i})
 	}
 	return lb
 }
@@ -62,7 +65,7 @@ func TestNodeBalancerPerService(t *testing.T) {
 		t.Fatalf("two services, one port each: %v (%s, %s)", f.nbs, a.Address, b.Address)
 	}
 	// Each answers on IPv6 too: the status says both (the API's ipv4 and ipv6).
-	for _, st := range []kplugin.LoadBalancerStatus{a, b} {
+	for _, st := range []klbi.LoadBalancerStatus{a, b} {
 		if !strings.HasPrefix(st.Address, "172.233.0.") || !strings.HasPrefix(st.AddressIPv6, "2600:3c04:1::ace9:") {
 			t.Errorf("status %+v: want the NodeBalancer's IPv4 and IPv6", st)
 		}
@@ -74,7 +77,7 @@ func TestNodeBalancerPerService(t *testing.T) {
 	if err != nil || again.Address != a.Address || len(f.nbs) != 2 {
 		t.Fatalf("ensured again: %+v %v", again, err)
 	}
-	if err := p.DeleteLoadBalancer(ctx, kplugin.LoadBalancerRef{Class: ClassNodeBalancer, ID: web.ID}); err != nil || len(f.nbs) != 1 {
+	if err := p.DeleteLoadBalancer(ctx, klbi.LoadBalancerRef{Class: ClassNodeBalancer, ID: web.ID}); err != nil || len(f.nbs) != 1 {
 		t.Fatalf("web gone: %v %v", err, f.nbs)
 	}
 	if got := configsOf(f, NodeBalancerLabel(api.ID)); len(got) != 1 {
@@ -90,7 +93,7 @@ func TestSharedNodeBalancerByName(t *testing.T) {
 	edge := map[string]string{"linode.kevaso.com/nodebalancer": "edge"}
 	web := service("uid-1/web", "shop", "web", edge, 80, 443)
 	api := service("uid-2/api", "shop", "api", map[string]string{"linode.kevaso.com/nodebalancer": "edge", "linode.kevaso.com/proxy-protocol": "v2"}, 8443)
-	api.Backends = []kplugin.HostInfo{torB}
+	api.Backends = []khi.HostInfo{torB}
 	a, err := p.EnsureLoadBalancer(ctx, web)
 	if err != nil {
 		t.Fatal(err)
@@ -115,7 +118,7 @@ func TestSharedNodeBalancerByName(t *testing.T) {
 	}
 	// A third service on port 443 of edge: refused, nothing changed.
 	clash := service("uid-3/admin", "shop", "admin", edge, 443)
-	if _, err := p.EnsureLoadBalancer(ctx, clash); !errors.Is(err, kplugin.ErrConflict) || !strings.Contains(err.Error(), "port 443") {
+	if _, err := p.EnsureLoadBalancer(ctx, clash); !errors.Is(err, driver.ErrConflict) || !strings.Contains(err.Error(), "port 443") {
 		t.Fatalf("a port taken: %v", err)
 	}
 	// Web drops port 80: its config goes, the others stay.
@@ -140,7 +143,7 @@ func TestSharedNodeBalancerByName(t *testing.T) {
 		t.Fatalf("edge after api left: %s", got)
 	}
 	// Web, the last on edge, goes: edge goes.
-	if err := p.DeleteLoadBalancer(ctx, kplugin.LoadBalancerRef{Class: ClassNodeBalancer, ID: web.ID}); err != nil {
+	if err := p.DeleteLoadBalancer(ctx, klbi.LoadBalancerRef{Class: ClassNodeBalancer, ID: web.ID}); err != nil {
 		t.Fatal(err)
 	}
 	for _, nb := range f.nbs {
@@ -148,13 +151,13 @@ func TestSharedNodeBalancerByName(t *testing.T) {
 			t.Fatalf("edge kept with no service: %v", nb)
 		}
 	}
-	if err := p.DeleteLoadBalancer(ctx, kplugin.LoadBalancerRef{Class: ClassNodeBalancer, ID: web.ID}); !errors.Is(err, kplugin.ErrNotFound) {
+	if err := p.DeleteLoadBalancer(ctx, klbi.LoadBalancerRef{Class: ClassNodeBalancer, ID: web.ID}); !errors.Is(err, driver.ErrNotFound) {
 		t.Fatalf("web gone twice: %v", err)
 	}
 }
 
 // The annotations: validated against the declaration (a misspelling says what was meant), read
-// under whichever name the plugin is installed as, and turned into the NodeBalancer's settings.
+// under whatever name its Provider has, and turned into the NodeBalancer's settings.
 func TestNodeBalancerAnnotations(t *testing.T) {
 	f, p := newFakeAPI(t)
 	lb := service("uid-1/web", "shop", "web", map[string]string{"linode.kevaso.com/nodebalancr": "edge"}, 443)
@@ -163,7 +166,7 @@ func TestNodeBalancerAnnotations(t *testing.T) {
 	}
 	for k, v := range map[string]string{"algorithm": "random", "client-conn-throttle": "21", "nodebalancer": "Edge_1", "check-interval": "1", "nodebalancer-type": "huge"} {
 		lb.Annotations = map[string]string{"linode.kevaso.com/" + k: v}
-		var ae *kplugin.AnnotationError
+		var ae *klbi.AnnotationError
 		if _, err := p.EnsureLoadBalancer(ctx, lb); !errors.As(err, &ae) {
 			t.Errorf("%s: %s taken: %v", k, v, err)
 		}
@@ -205,7 +208,7 @@ func TestNodeBalancerAnnotations(t *testing.T) {
 		}
 	}
 	lb.Annotations["linode-work.kevaso.com/nodebalancer-type"] = "common"
-	if _, err := p.EnsureLoadBalancer(ctx, lb); !errors.Is(err, kplugin.ErrConflict) {
+	if _, err := p.EnsureLoadBalancer(ctx, lb); !errors.Is(err, driver.ErrConflict) {
 		t.Fatalf("a type change: %v", err)
 	}
 }
@@ -216,11 +219,11 @@ func TestNodeBalancerAnnotations(t *testing.T) {
 func TestNodeBalancerRegion(t *testing.T) {
 	f, p := newFakeAPI(t)
 	lb := service("uid-1/web", "shop", "web", nil, 443)
-	lb.Backends, lb.Hosts = nil, []kplugin.HostInfo{torA, ord}
-	if _, err := p.EnsureLoadBalancer(ctx, lb); !errors.Is(err, kplugin.ErrInProgress) || len(f.nbs) != 0 {
+	lb.Backends, lb.Hosts = nil, []khi.HostInfo{torA, ord}
+	if _, err := p.EnsureLoadBalancer(ctx, lb); !errors.Is(err, driver.ErrInProgress) || len(f.nbs) != 0 {
 		t.Fatalf("no backend, two regions: %v", err)
 	}
-	lb.Hosts = []kplugin.HostInfo{torA, torB}
+	lb.Hosts = []khi.HostInfo{torA, torB}
 	st, err := p.EnsureLoadBalancer(ctx, lb)
 	if err != nil || st.Address == "" {
 		t.Fatalf("no backend, one region: %+v %v", st, err)
@@ -228,7 +231,7 @@ func TestNodeBalancerRegion(t *testing.T) {
 	if got := configsOf(f, NodeBalancerLabel(lb.ID)); fmt.Sprint(got) != "[443→]" {
 		t.Fatalf("no backend yet: %v", got)
 	}
-	lb.Backends = []kplugin.HostInfo{torA, ord}
+	lb.Backends = []khi.HostInfo{torA, ord}
 	if _, err := p.EnsureLoadBalancer(ctx, lb); err == nil || !strings.Contains(err.Error(), "one region") {
 		t.Fatalf("backends in two regions: %v", err)
 	}
@@ -237,8 +240,8 @@ func TestNodeBalancerRegion(t *testing.T) {
 		t.Fatal(err)
 	}
 	far := service("uid-3/b", "shop", "b", edge, 81)
-	far.Backends = []kplugin.HostInfo{ord}
-	if _, err := p.EnsureLoadBalancer(ctx, far); !errors.Is(err, kplugin.ErrConflict) || !strings.Contains(err.Error(), "ca-central") {
+	far.Backends = []khi.HostInfo{ord}
+	if _, err := p.EnsureLoadBalancer(ctx, far); !errors.Is(err, driver.ErrConflict) || !strings.Contains(err.Error(), "ca-central") {
 		t.Fatalf("a service in another region on edge: %v", err)
 	}
 }
@@ -260,8 +263,8 @@ func TestNoIPv6ProviderIPs(t *testing.T) {
 	if err := n.Check(); err != nil {
 		t.Fatal(err)
 	}
-	_, err := p.ReserveAddress(ctx, kplugin.AddressReservation{Class: ClassSharedIP, ID: "ip6", Namespace: "d", Name: "edge6", Region: "ca-central", Family: "IPv6"})
-	if !errors.Is(err, kplugin.ErrUnsupported) || !strings.Contains(err.Error(), "linode can't float an IPv6 address: a /64 moves as one unit") {
+	_, err := p.ReserveAddress(ctx, kai.AddressReservation{Class: ClassSharedIP, ID: "ip6", Namespace: "d", Name: "edge6", Region: "ca-central", Family: "IPv6"})
+	if !errors.Is(err, driver.ErrUnsupported) || !strings.Contains(err.Error(), "linode can't float an IPv6 address: a /64 moves as one unit") {
 		t.Fatalf("IPv6 reservation: %v", err)
 	}
 	if len(f.ips) != 0 {
@@ -273,12 +276,12 @@ func TestProviderIPOverTheIPv4Limit(t *testing.T) {
 	f, p := newFakeAPI(t)
 	f.addLinode(11, "ca-central", "172.105.1.1")
 	f.oneIPv4 = true
-	st, err := p.ReserveAddress(ctx, kplugin.AddressReservation{Class: ClassSharedIP, ID: "ip-uid", Namespace: "payments", Name: "api-edge", Region: "ca-central"})
+	st, err := p.ReserveAddress(ctx, kai.AddressReservation{Class: ClassSharedIP, ID: "ip-uid", Namespace: "payments", Name: "api-edge", Region: "ca-central"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = p.EnsureLoadBalancer(ctx, kplugin.LoadBalancer{Class: ClassSharedIP, ID: "ip-uid", Address: st.Address, Backends: []kplugin.HostInfo{torA}, Hosts: []kplugin.HostInfo{torA}})
-	if !errors.Is(err, kplugin.ErrConflict) || !strings.Contains(err.Error(), "Ask Linode support to allow more IPv4 addresses per Linode") || !strings.Contains(err.Error(), "tor-a") {
+	_, err = p.EnsureLoadBalancer(ctx, klbi.LoadBalancer{Class: ClassSharedIP, ID: "ip-uid", Address: st.Address, Backends: []khi.HostInfo{torA}, Hosts: []khi.HostInfo{torA}})
+	if !errors.Is(err, driver.ErrConflict) || !strings.Contains(err.Error(), "Ask Linode support to allow more IPv4 addresses per Linode") || !strings.Contains(err.Error(), "tor-a") {
 		t.Fatalf("over the limit: %v", err)
 	}
 	if f.ips[st.Address]["linode_id"] != 0 || len(f.shared) != 0 {
@@ -291,12 +294,12 @@ func TestProviderIPFollowsTheSilo(t *testing.T) {
 	f.addLinode(11, "ca-central", "172.105.1.1")
 	f.addLinode(12, "ca-central", "172.105.2.2")
 	f.addLinode(21, "us-ord", "172.232.1.1")
-	hosts := []kplugin.HostInfo{torA, torB, ord}
-	st, err := p.ReserveAddress(ctx, kplugin.AddressReservation{Class: ClassSharedIP, ID: "ip-uid", Namespace: "payments", Name: "api-edge", Region: "ca-central"})
+	hosts := []khi.HostInfo{torA, torB, ord}
+	st, err := p.ReserveAddress(ctx, kai.AddressReservation{Class: ClassSharedIP, ID: "ip-uid", Namespace: "payments", Name: "api-edge", Region: "ca-central"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	lb := kplugin.LoadBalancer{Class: ClassSharedIP, ID: "ip-uid", Namespace: "payments", Name: "api-edge", Address: st.Address, Backends: []kplugin.HostInfo{torA}, Hosts: hosts}
+	lb := klbi.LoadBalancer{Class: ClassSharedIP, ID: "ip-uid", Namespace: "payments", Name: "api-edge", Address: st.Address, Backends: []khi.HostInfo{torA}, Hosts: hosts}
 	if _, err := p.EnsureLoadBalancer(ctx, lb); err != nil {
 		t.Fatal(err)
 	}
@@ -304,15 +307,15 @@ func TestProviderIPFollowsTheSilo(t *testing.T) {
 		t.Fatalf("first holder on tor-a: owner %v, shared %v", f.ips[st.Address]["linode_id"], f.shared)
 	}
 	shares := count(f.calls, "POST /networking/ips/share")
-	lb.Backends = []kplugin.HostInfo{torB}
+	lb.Backends = []khi.HostInfo{torB}
 	if _, err := p.EnsureLoadBalancer(ctx, lb); err != nil || count(f.calls, "POST /networking/ips/share") != shares {
 		t.Fatalf("moved to tor-b: %v (shares %d → %d)", err, shares, count(f.calls, "POST /networking/ips/share"))
 	}
-	lb.Backends = []kplugin.HostInfo{ord}
+	lb.Backends = []khi.HostInfo{ord}
 	if _, err := p.EnsureLoadBalancer(ctx, lb); err == nil || !strings.Contains(err.Error(), "region only") {
 		t.Fatalf("a move out of the region: %v", err)
 	}
-	if err := p.ReleaseAddress(ctx, kplugin.AddressRef{Class: ClassSharedIP, ID: "ip-uid", Address: st.Address, Handle: st.Handle}); err != nil {
+	if err := p.ReleaseAddress(ctx, kai.AddressRef{Class: ClassSharedIP, ID: "ip-uid", Address: st.Address, Handle: st.Handle}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := f.ips[st.Address]; ok || len(f.shared[12]) != 0 {

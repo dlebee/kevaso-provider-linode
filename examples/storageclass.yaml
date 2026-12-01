@@ -1,0 +1,11 @@
+# A class of Linode Block Storage volumes (a claim names it: spec.class). The driver takes no
+# parameters; the token is the Provider's, so it names no secret. allowVolumeExpansion lets a claim's
+# size go up: the Linode volume is resized, then its file system grown on the host it's attached to.
+apiVersion: kevaso/v1
+kind: StorageClass
+metadata:
+  name: linode-block
+spec:
+  provider: linode
+  driver: linode-block
+  allowVolumeExpansion: true

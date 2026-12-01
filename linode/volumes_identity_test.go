@@ -7,8 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"kevaso.com/core/sdk/kplugin"
-	"kevaso.com/core/sdk/kplugin/kplugintest"
+	"kevaso.com/core/sdk/driver"
+	"kevaso.com/core/sdk/drivertest"
+	"kevaso.com/core/sdk/khi"
+	"kevaso.com/core/sdk/ksi"
 )
 
 // recordedVolume is a volume as GET /v4/volumes/ID returns it (the shape recorded from the real
@@ -39,11 +41,11 @@ func (f *fakeAPI) addRecordedVolume(t *testing.T, label string, linode int) int 
 func TestTwoVolumesNeverShareOneLinodeVolume(t *testing.T) {
 	f, p := newFakeAPI(t)
 	name := "kvo-production-payments-db-a1b2c" // what an old core gave both data and wal
-	data, err := p.EnsureVolume(ctx, kplugin.Volume{Class: ClassBlock, ID: "uid-1/data", Name: name, SizeBytes: 1, Region: "ca-central"})
+	data, err := p.EnsureVolume(ctx, ksi.Volume{Class: ClassBlock, ID: "uid-1/data", Name: name, SizeBytes: 1, Region: "ca-central"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	wal, err := p.EnsureVolume(ctx, kplugin.Volume{Class: ClassBlock, ID: "uid-1/wal", Name: name, SizeBytes: 1, Region: "ca-central"})
+	wal, err := p.EnsureVolume(ctx, ksi.Volume{Class: ClassBlock, ID: "uid-1/wal", Name: name, SizeBytes: 1, Region: "ca-central"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,10 +62,10 @@ func TestTwoVolumesNeverShareOneLinodeVolume(t *testing.T) {
 	if len(labels) != 2 {
 		t.Fatalf("labels: %v", labels)
 	}
-	if err := p.DeleteVolume(ctx, kplugin.VolumeRef{Class: ClassBlock, Handle: wal.Handle}); err != nil {
+	if err := p.DeleteVolume(ctx, ksi.VolumeRef{Class: ClassBlock, Handle: wal.Handle}); err != nil {
 		t.Fatal(err)
 	}
-	if again, err := p.EnsureVolume(ctx, kplugin.Volume{Class: ClassBlock, ID: "uid-1/data", Name: name, SizeBytes: 1, Region: "ca-central"}); err != nil || again.Handle != data.Handle {
+	if again, err := p.EnsureVolume(ctx, ksi.Volume{Class: ClassBlock, ID: "uid-1/data", Name: name, SizeBytes: 1, Region: "ca-central"}); err != nil || again.Handle != data.Handle {
 		t.Fatalf("data after wal's delete: %+v %v", again, err)
 	}
 	if len(f.volumes) != 1 {
@@ -76,10 +78,10 @@ func TestTwoVolumesNeverShareOneLinodeVolume(t *testing.T) {
 // makes nothing.
 func TestALabelTakenByAnotherVolumeIsRefused(t *testing.T) {
 	f, p := newFakeAPI(t)
-	v := kplugin.Volume{Class: ClassBlock, ID: "uid-2/data", Name: "kvo-shop-db-data-c3d4e", SizeBytes: 1, Region: "ca-central"}
+	v := ksi.Volume{Class: ClassBlock, ID: "uid-2/data", Name: "kvo-shop-db-data-c3d4e", SizeBytes: 1, Region: "ca-central"}
 	taken := f.addRecordedVolume(t, p.volumeLabel(v.Name, identity(v.ID)), 0)
 	_, err := p.EnsureVolume(ctx, v)
-	if !errors.Is(err, kplugin.ErrConflict) || !strings.Contains(err.Error(), "not adopting") {
+	if !errors.Is(err, driver.ErrConflict) || !strings.Contains(err.Error(), "not adopting") {
 		t.Fatalf("a taken label: %v", err)
 	}
 	if len(f.volumes) != 1 || f.volumes[taken]["tags"].([]any)[0] != "prod" {
@@ -93,21 +95,21 @@ func TestALabelTakenByAnotherVolumeIsRefused(t *testing.T) {
 // another shape) leaves that volume as it is.
 func TestAHandleActsOnlyOnItsOwnVolume(t *testing.T) {
 	f, p := newFakeAPI(t)
-	tor := kplugin.HostInfo{Name: "tor", ID: "11", Region: "ca-central"}
+	tor := khi.HostInfo{Name: "tor", ID: "11", Region: "ca-central"}
 	foreign := f.addRecordedVolume(t, "owner-db", 12)
 	forged := handle(foreign, identity("uid-3/data"))
 	for _, h := range []string{forged, strconv.Itoa(foreign), strconv.Itoa(foreign) + ":zz", ""} {
-		if _, err := p.AttachVolume(ctx, kplugin.Attachment{Class: ClassBlock, Handle: h, Host: tor}); err == nil {
+		if _, err := p.AttachVolume(ctx, ksi.Attachment{Class: ClassBlock, Handle: h, Host: tor}); err == nil {
 			t.Errorf("attach %q went ahead", h)
 		}
-		if err := p.DetachVolume(ctx, kplugin.Attachment{Class: ClassBlock, Handle: h, Host: kplugin.HostInfo{Name: "x", ID: "12"}}); err == nil {
+		if err := p.DetachVolume(ctx, ksi.Attachment{Class: ClassBlock, Handle: h, Host: khi.HostInfo{Name: "x", ID: "12"}}); err == nil {
 			t.Errorf("detach %q went ahead", h)
 		}
-		if err := p.DeleteVolume(ctx, kplugin.VolumeRef{Class: ClassBlock, Handle: h}); err == nil {
+		if err := p.DeleteVolume(ctx, ksi.VolumeRef{Class: ClassBlock, Handle: h}); err == nil {
 			t.Errorf("delete %q went ahead", h)
 		}
 	}
-	if err := p.DeleteVolume(ctx, kplugin.VolumeRef{Class: ClassBlock, Handle: forged}); !errors.Is(err, ErrNotThisVolume) {
+	if err := p.DeleteVolume(ctx, ksi.VolumeRef{Class: ClassBlock, Handle: forged}); !errors.Is(err, ErrNotThisVolume) {
 		t.Errorf("delete of a foreign volume: %v", err)
 	}
 	if v, ok := f.volumes[foreign]; !ok || v["linode_id"] != 12 {
@@ -124,15 +126,15 @@ func TestAHandleActsOnlyOnItsOwnVolume(t *testing.T) {
 // that host, and nothing is asked of the API.
 func TestDetachOnlyFromTheHostNamed(t *testing.T) {
 	f, p := newFakeAPI(t)
-	tor, chi := kplugin.HostInfo{Name: "tor", ID: "11"}, kplugin.HostInfo{Name: "chi", ID: "12"}
-	st, err := p.EnsureVolume(ctx, kplugin.Volume{Class: ClassBlock, ID: "uid-4/data", Name: "kvo-a-b-c-12345", SizeBytes: 1, Region: "ca-central"})
+	tor, chi := khi.HostInfo{Name: "tor", ID: "11"}, khi.HostInfo{Name: "chi", ID: "12"}
+	st, err := p.EnsureVolume(ctx, ksi.Volume{Class: ClassBlock, ID: "uid-4/data", Name: "kvo-a-b-c-12345", SizeBytes: 1, Region: "ca-central"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.AttachVolume(ctx, kplugin.Attachment{Class: ClassBlock, Handle: st.Handle, Host: chi}); err != nil {
+	if _, err := p.AttachVolume(ctx, ksi.Attachment{Class: ClassBlock, Handle: st.Handle, Host: chi}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.DetachVolume(ctx, kplugin.Attachment{Class: ClassBlock, Handle: st.Handle, Host: tor}); err != nil {
+	if err := p.DetachVolume(ctx, ksi.Attachment{Class: ClassBlock, Handle: st.Handle, Host: tor}); err != nil {
 		t.Fatalf("detach from a host it isn't on: %v", err)
 	}
 	id, _, _ := parseHandle(st.Handle)
@@ -141,11 +143,11 @@ func TestDetachOnlyFromTheHostNamed(t *testing.T) {
 	}
 }
 
-// The plugin protocol's promises for linode-block over the wire (core's conformance kit: create,
+// The driver protocol's promises for linode-block over the wire (core's conformance kit: create,
 // grow, attach, let go, delete, each twice), against the fake API (audit K-055: the kit's volume
 // section had never run against this provider).
 func TestConformanceBlock(t *testing.T) {
 	_, p := newFakeAPI(t)
-	kplugintest.Conformance(t, kplugintest.Suite{Plugin: p, Region: "ca-central", Classes: []string{ClassBlock},
-		Host: kplugin.HostInfo{Name: "tor", ID: "11", Region: "ca-central", PrivateAddress: "192.168.140.7"}})
+	drivertest.Conformance(t, drivertest.Suite{Name: "linode", Version: Version, Controller: p, Region: "ca-central", Classes: []string{ClassBlock},
+		Host: khi.HostInfo{Name: "tor", ID: "11", Region: "ca-central", PrivateAddress: "192.168.140.7"}})
 }

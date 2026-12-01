@@ -67,8 +67,8 @@ func (c *Cluster) Run(stdin string, name string, args ...string) (string, error)
 	cmd := exec.CommandContext(c.K.Ctx, name, args...)
 	cmd.Env, cmd.Stdin = c.Env, strings.NewReader(stdin)
 	out, err := cmd.CombinedOutput()
-	if err == nil && name == c.K.Kvoadm && len(args) > 0 && args[0] == "init" {
-		c.useAdminKvo() // however init was run (Kvoadm, Must, a restore with stdin)
+	if err == nil && name == c.K.Kvoadm && len(args) > 0 && args[0] == "system" {
+		c.useAdminKvo() // however the install was run (Kvoadm, Must, a restore with stdin)
 	}
 	return string(out), err
 }
@@ -92,15 +92,16 @@ func (c *Cluster) MustKvo(stdin string, args ...string) string {
 	return c.Must(stdin, c.K.Kvo, args...)
 }
 
-// Kvoadm runs kvoadm. A fresh Linode sometimes resets the first SSH connections (seen on the
-// connection kvoadm opens only to read the host key, and in the handshake, before anything runs):
-// those, and only those, are tried again.
+// Kvoadm runs kvoadm. A Linode sometimes resets or drops SSH connections (seen on the connection
+// kvoadm opens only to read the host key, and in the handshake, before anything runs: "connection
+// reset by peer" or "handshake failed: EOF"): those, and only those, are tried again.
 func (c *Cluster) Kvoadm(args ...string) (string, error) {
 	for attempt := 1; ; attempt++ {
 		out, err := c.Run("", c.K.Kvoadm, args...)
 		// Reset before the SSH session exists (reading the host key, or the handshake): nothing ran.
 		early := strings.Contains(out, "couldn't read the host key") || strings.Contains(out, "ssh: handshake failed")
-		if err == nil || attempt == 3 || !early || !strings.Contains(out, "connection reset by peer") {
+		dropped := strings.Contains(out, "connection reset by peer") || strings.Contains(out, "handshake failed: EOF")
+		if err == nil || attempt == 3 || !early || !dropped {
 			return out, err
 		}
 		c.K.T.Logf("kvoadm %s: SSH reset before the session started, trying again (%d)", args[0], attempt)
@@ -108,7 +109,7 @@ func (c *Cluster) Kvoadm(args ...string) (string, error) {
 	}
 }
 
-// useAdminKvo points kvo at the admin context kvoadm init writes in the cluster's folder
+// useAdminKvo points kvo at the admin context kvoadm system install writes in the cluster's folder
 // (HOME/.kevaso/clusters/CLUSTER/kvo-admin.yaml). Since core's per-cluster kvoadm config, kvo's own
 // context is a plain user (editor: no hosts, no namespaces), and these tests do an admin's work.
 func (c *Cluster) useAdminKvo() {
@@ -117,7 +118,7 @@ func (c *Cluster) useAdminKvo() {
 	}
 }
 
-// AdminKvoEnv is env with KVO_CONFIG set to the admin context kvoadm init wrote under home, and that
+// AdminKvoEnv is env with KVO_CONFIG set to the admin context kvoadm system install wrote under home, and that
 // file. ok is false (env unchanged) for an older kvoadm (kvo is the admin already) or several
 // clusters.
 func AdminKvoEnv(home string, env []string) (string, []string, bool) {
@@ -272,7 +273,46 @@ func Eventually(t *testing.T, what string, d time.Duration, f func() (bool, stri
 	t.Fatalf("%s: not in %v; last: %s", what, d, last)
 }
 
-// SSHFlags are kvoadm's flags to log in to the bed's machines.
+// SSHFlags are kvoadm's flags to log in to the bed's machines once kvoadm init (InitArgs with
+// b.Key) has recorded the key in the cluster folder: no --ssh-key, only trusting a throwaway
+// Linode's host key on first use.
 func (b *Bed) SSHFlags() []string {
-	return []string{"--ssh-key", b.Key, "--accept-host-key-on-first-use"}
+	return []string{"--accept-host-key-on-first-use"}
+}
+
+// The kvoadm commands that set machines up, in one place: every test here goes through these, so a
+// change to kvoadm's install commands is a change here.
+
+// InitArgs is kvoadm init: the cluster folder (HOME/.kevaso/clusters/CLUSTER) with key, the SSH key
+// every later command logs in with. It touches no machine.
+func InitArgs(key, cluster string) []string {
+	return []string{"init", "--ssh-key", key, "--cluster", cluster}
+}
+
+// SystemInstallArgs installs a cluster's first machine (its system node, or a restore with
+// --restore) on the folder kvoadm init made. target is kvoadm's --host: [NAME=][USER@]ADDRESS[,…].
+func SystemInstallArgs(target string, flags ...string) []string {
+	return append([]string{"system", "install", "--host", target}, flags...)
+}
+
+// WorkerInstallArgs adds a worker to the cluster. target is kvoadm's --host: [NAME=][USER@]ADDRESS.
+func WorkerInstallArgs(target string, flags ...string) []string {
+	return append([]string{"worker", "install", "--host", target}, flags...)
+}
+
+// ControlPlaneAddArgs adds system nodes to a cluster that has one, in one kvoadm system add (it
+// never goes from one voter to two, so a single system node gets two at once; a cluster on SQLite
+// is moved to etcd first). Each host is kvoadm's --host, as HostArg makes it.
+func ControlPlaneAddArgs(hosts []string, flags ...string) []string {
+	args := []string{"system", "add"}
+	for _, h := range hosts {
+		args = append(args, "--host", h)
+	}
+	return append(args, flags...)
+}
+
+// HostArg is one machine as kvoadm's --host names it: NAME=TARGET,OPT,… with TARGET
+// [USER@]ADDRESS and the options inline (external-ip=IP, db-only, …).
+func HostArg(name, target string, opts ...string) string {
+	return strings.Join(append([]string{name + "=" + target}, opts...), ",")
 }

@@ -1,7 +1,7 @@
 //go:build e2e
 
 // Package e2e runs Kevaso with this provider on real Linodes (M11's "done when"): a control plane
-// and two workers, the plugin installed with kvoadm, and then a container silo with a Block Storage
+// and two workers, the provider applied with kvo (a Provider), and then a container silo with a Block Storage
 // volume behind a NodeBalancer, its Ingress host name in Linode DNS, and a shared IP that follows
 // its silo to the other worker when the first one goes down.
 //
@@ -24,7 +24,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -91,7 +90,7 @@ func TestLinode(t *testing.T) {
 	})
 	b.CleanupAtEnd(t)
 
-	// Binaries: the CLIs for here, kevasod and the plugin for the Linodes.
+	// Binaries: the CLIs for here, kevasod and the provider for the Linodes.
 	k := newKit(t, ctx)
 	kvoadm, kvo := k.Kvoadm, k.Kvo
 	kevasod := k.Build("kevasod", "kevaso.com/core/cmd/kevasod", "linux", "")
@@ -123,22 +122,23 @@ func TestLinode(t *testing.T) {
 		dctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		for name, m := range map[string]machine{"cp": cp, "w1": w1, "w2": w2} {
-			out, _ := b.SSH(dctx, m, "ls -la /run/kevaso-plugins/ /run/kevaso-plugins/* 2>&1; systemctl --no-pager status kevaso-plugin-linode 2>&1 | head -5; "+
-				"journalctl -u kevaso-plugin-linode -n 30 --no-pager 2>&1; journalctl -u kevasod -n 60 --no-pager 2>&1 | grep -iv 'heartbeat' | tail -40; "+
-				"ip -4 -br addr; journalctl -u 'kevaso-plugin*' -n 20 --no-pager 2>&1; nft list ruleset 2>&1 | grep -n 'dport\\|daddr\\|saddr' | head -40")
+			out, _ := b.SSH(dctx, m, "ls -la /run/kevaso/providers/ /run/kevaso/providers/* 2>&1; systemctl --no-pager list-units 'kevaso-provider*' 2>&1 | head -5; "+
+				"journalctl -u 'kevaso-provider*' -n 30 --no-pager 2>&1; journalctl -u kevasod -n 60 --no-pager 2>&1 | grep -iv 'heartbeat' | tail -40; "+
+				"ip -4 -br addr; nft list ruleset 2>&1 | grep -n 'dport\\|daddr\\|saddr' | head -40")
 			t.Logf("── %s ──\n%s", name, out)
 		}
-		for _, args := range [][]string{{"get", "hosts", "-o", "yaml"}, {"get", "silos", "-A", "-o", "yaml"}, {"get", "ips", "-A", "-o", "yaml"}} {
+		for _, args := range [][]string{{"get", "hosts", "-o", "yaml"}, {"get", "provider", "linode", "-o", "yaml"}, {"get", "silos", "-A", "-o", "yaml"}, {"get", "ips", "-A", "-o", "yaml"}} {
 			c := exec.CommandContext(dctx, kvo, args...)
-			c.Env = cl.Env // the admin's, once kvoadm init ran
+			c.Env = cl.Env // the admin's, once kvoadm system install ran
 			out, _ := c.CombinedOutput()
 			t.Logf("── kvo %s ──\n%s", strings.Join(args, " "), out)
 		}
 	})
 
-	// 2. The cluster: kvoadm init, two workers with docker.
-	out := must("", kvoadm, append([]string{"init", "root@" + cp.Public, "--external-ip", cp.Public, "--kevasod", kevasod, "--name", "cp", "--cluster", "e2e",
-		"--api-server", "https://" + cp.Public + ":6443"}, ssh...)...)
+	// 2. The cluster: kvoadm init and system install, two workers with docker.
+	must("", kvoadm, initArgs(b.Key, "e2e")...)
+	out := must("", kvoadm, append(systemInstallArgs("root@"+cp.Public, "--external-ip", cp.Public, "--kevasod", kevasod, "--name", "cp",
+		"--api-server", "https://"+cp.Public+":6443"), ssh...)...)
 	if !regexp.MustCompile(`KVR1-`).MatchString(out) {
 		t.Fatalf("no recovery key printed:\n%s", out)
 	}
@@ -146,31 +146,13 @@ func TestLinode(t *testing.T) {
 		name string
 		m    machine
 	}{{"w1", w1}, {"w2", w2}} {
-		t.Log(must("", kvoadm, append([]string{"host", "add", "root@" + w.m.Public, "--external-ip", w.m.Public, "--kevasod", kevasod, "--name", w.name,
-			"--install", "worker", "--runtime", "docker", "--region", b.Region}, ssh...)...))
+		t.Log(must("", kvoadm, append(workerInstallArgs("root@"+w.m.Public, "--external-ip", w.m.Public, "--kevasod", kevasod, "--name", w.name,
+			"--runtime", "docker", "--region", b.Region), ssh...)...))
 	}
 
-	// 3. The plugin: controller side on the control plane (with the token), node side on the workers.
-	cfgFile := filepath.Join(t.TempDir(), "linode.json")
-	_ = os.WriteFile(cfgFile, []byte(fmt.Sprintf(`{"tags": [%q], "labelPrefix": %q}`, b.Tag, b.Tag+"-")), 0o644)
-	must("", kvo, "create", "clustersecret", "linode", "--from-file", "token="+tokenFile)
-	must(grantClusterSecrets("linode", "linode"), kvo, "apply", "-f", "-")
-	t.Log(must("", kvoadm, append([]string{"plugin", "install", "root@" + cp.Public, "--name", "linode", "--binary", plugin, "--manifest", manifestFile(t),
-		"--cluster-secret", "linode", "--config", cfgFile}, ssh...)...))
-	nodeCfg := filepath.Join(t.TempDir(), "node.json")
-	_ = os.WriteFile(nodeCfg, []byte(fmt.Sprintf(`{"region": %q}`, b.Region)), 0o644)
-	for _, w := range []machine{w1, w2} {
-		t.Log(must("", kvoadm, append([]string{"plugin", "install", "root@" + w.Public, "--name", "linode", "--binary", plugin, "--manifest", manifestFile(t),
-			"--side", "node", "--config", nodeCfg}, ssh...)...))
-	}
-	// kevasod fetches the token after install and caches it root-only on the control plane.
-	eventually("the token cached on the control plane", 2*time.Minute, func() (bool, string) {
-		out, err := b.SSH(ctx, cp, "stat -c '%a %U' /etc/kevaso/plugins/linode/linode/token")
-		return strings.TrimSpace(out) == "600 root", fmt.Sprintf("%q %v", strings.TrimSpace(out), err)
-	})
-	if out, _ := b.SSH(ctx, w1, "ls /etc/kevaso/plugins/linode/"); strings.Contains(out, "linode") {
-		t.Fatal("a worker got the token")
-	}
+	// 3. The provider: its token in kevaso-system, the Provider applied (node side on the workers,
+	// the controller side, which alone gets the token, on one of them), and the linode-block class.
+	installLinode(t, b, cl.Kvo, plugin, cp, "w1", "w2")
 	eventually("the workers recognised as Linodes", 3*time.Minute, func() (bool, string) {
 		n := 0
 		var seen []string
@@ -264,15 +246,16 @@ spec:
 kind: Namespace
 metadata: { name: e2e }
 ---
+`+claimYAML("e2e", "site", "10Gi")+`---
 apiVersion: kevaso/v1
 kind: Silo
 metadata: { name: web, namespace: e2e }
 spec:
   runtime: docker
   container: { image: docker.io/library/nginx:1.27 }
-  resources: { cpu: 1, memory: 256Mi }
+  resources: { requests: { cpu: 1, memory: 256Mi } }
   volumes:
-    - { name: site, class: linode-block, size: 10Gi, mountPath: /usr/share/nginx/html }
+    - { name: site, claim: site, mountPath: /usr/share/nginx/html }
   init:
     steps:
       - name: page
@@ -319,14 +302,24 @@ spec:
 			testSharedNodeBalancer(t, b, cl.Run, cl.Must, kvo, eventually)
 		}
 
-		// 5. Delete it all: the record, the NodeBalancer and the volume go with them.
+		// 5. Delete it all: the record and the NodeBalancer go with the silo; the volume is its
+		// claim's, so it stays until the claim is deleted (and then, Retain, until its Volume is).
 		must("", kvo, "delete", "silo", "web", "-n", "e2e")
-		eventually("web, its NodeBalancer, volume and record gone", 10*time.Minute, func() (bool, string) {
+		volumes := func() []string {
+			var vs []string
+			for _, l := range b.Remaining(ctx) {
+				if strings.HasPrefix(l, "volume ") {
+					vs = append(vs, l)
+				}
+			}
+			return vs
+		}
+		eventually("web, its NodeBalancer and record gone, its claim's volume kept", 10*time.Minute, func() (bool, string) {
 			_, err := sh("", kvo, "get", "silo", "web", "-n", "e2e")
 			left := b.Remaining(ctx)
 			var cloud []string
 			for _, l := range left {
-				if !strings.HasPrefix(l, "Linode ") && !strings.HasPrefix(l, "domain ") {
+				if !strings.HasPrefix(l, "Linode ") && !strings.HasPrefix(l, "domain ") && !strings.HasPrefix(l, "volume ") {
 					cloud = append(cloud, l)
 				}
 			}
@@ -343,15 +336,22 @@ spec:
 					}
 				}
 			}
-			return err != nil && len(cloud) == 0 && recs == 0, fmt.Sprintf("silo err=%v cloud=%v records=%d", err, cloud, recs)
+			vs := volumes()
+			return err != nil && len(cloud) == 0 && recs == 0 && len(vs) == 1, fmt.Sprintf("silo err=%v cloud=%v records=%d volumes=%v", err, cloud, recs, vs)
 		})
+		dropClaims(t, func(args ...string) (string, error) { return sh("", kvo, args...) }, "e2e", "site")
+		eventually("site's Linode volume deleted with its Volume", 10*time.Minute, func() (bool, string) {
+			vs := volumes()
+			return len(vs) == 0, fmt.Sprint(vs)
+		})
+		const claimed = "; its volume stayed its claim's, and went with the claim and its Volume"
 		switch {
 		case nb && dns:
-			t.Log("deleting the silo deleted its NodeBalancer, its volume and its DNS records")
+			t.Log("deleting the silo deleted its NodeBalancer and its DNS records" + claimed)
 		case nb:
-			t.Log("deleting the silo deleted its NodeBalancer and its volume")
+			t.Log("deleting the silo deleted its NodeBalancer" + claimed)
 		default:
-			t.Log("deleting the silo detached and deleted its volume")
+			t.Log("deleting the silo detached its volume" + claimed)
 		}
 
 		// 5b. No floating IPv6 on Linode: an IPv6 Provider IP is refused at apply, with the reason.
@@ -392,7 +392,7 @@ spec:
   container:
     image: docker.io/library/nginx:1.27-alpine
     command: [sh, -c, "echo edge answers > /usr/share/nginx/html/index.html && exec nginx -g 'daemon off;'"]
-  resources: { cpu: 1, memory: 256Mi }
+  resources: { requests: { cpu: 1, memory: 256Mi } }
   availability: { onHostLoss: Recreate, onControlPlaneLoss: Stop, after: 30s }
   grants: [ipify]
   ports: [{ name: http, port: 80 }]
@@ -589,7 +589,7 @@ spec:
   container:
     image: docker.io/library/nginx:1.27-alpine
     command: [sh, -c, "echo solo answers > /usr/share/nginx/html/index.html && exec nginx -g 'daemon off;'"]
-  resources: { memory: 128Mi }   # no CPU asked: a nanode has 1, which web or edge takes
+  resources: { requests: { memory: 128Mi } }   # no CPU asked: a nanode has 1, which web or edge takes
   ports: [{ name: http, port: 80 }]
   services:
     - { name: solo, type: LoadBalancer, loadBalancer: { provider: linode }, ports: [{ port: http }] }
@@ -612,7 +612,7 @@ spec:
     container:
       image: docker.io/library/nginx:1.27-alpine
       command: [sh, -c, "hostname > /usr/share/nginx/html/index.html && exec nginx -g 'daemon off;'"]
-    resources: { memory: 128Mi }   # no CPU asked: a nanode has 1, which web or edge takes
+    resources: { requests: { memory: 128Mi } }   # no CPU asked: a nanode has 1, which web or edge takes
     ports: [{ name: http, port: 80 }]
     services:
       - type: HostPort
@@ -794,14 +794,14 @@ func testSharedNodeBalancer(t *testing.T, b *bed, sh func(string, string, ...str
 	t.Helper()
 	ctx := context.Background()
 	start := time.Now()
-	// A misspelled annotation is refused at apply (the plugin declares its annotations).
+	// A misspelled annotation is refused at apply (the provider declares its annotations).
 	typo := `apiVersion: kevaso/v1
 kind: Silo
 metadata: { name: shop-typo, namespace: e2e }
 spec:
   runtime: docker
   container: { image: docker.io/library/nginx:1.27-alpine }
-  resources: { memory: 128Mi }   # no CPU asked: a nanode has 1, which web or edge takes
+  resources: { requests: { memory: 128Mi } }   # no CPU asked: a nanode has 1, which web or edge takes
   ports: [{ name: http, port: 80 }]
   services:
     - type: LoadBalancer
@@ -828,7 +828,7 @@ spec:
   container:
     image: docker.io/library/nginx:1.27-alpine
     command: [sh, -c, "echo shop-a answers > /usr/share/nginx/html/index.html && exec nginx -g 'daemon off;'"]
-  resources: { memory: 128Mi }   # no CPU asked: a nanode has 1, which web or edge takes
+  resources: { requests: { memory: 128Mi } }   # no CPU asked: a nanode has 1, which web or edge takes
   ports: [{ name: http, port: 80 }]
   services:
     - name: shop-a
@@ -845,7 +845,7 @@ spec:
   container:
     image: docker.io/library/nginx:1.27-alpine
     command: [sh, -c, "echo shop-b answers > /usr/share/nginx/html/index.html && exec nginx -g 'daemon off;'"]
-  resources: { memory: 128Mi }   # no CPU asked: a nanode has 1, which web or edge takes
+  resources: { requests: { memory: 128Mi } }   # no CPU asked: a nanode has 1, which web or edge takes
   ports: [{ name: http, port: 80 }]
   probes:
     readiness: { exec: { command: [test, -f, /tmp/ready] }, period: 5s, failures: 2 }

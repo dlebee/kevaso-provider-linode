@@ -11,7 +11,7 @@ func TestSweepRule(t *testing.T) {
 		run, family bool // owned by the run, by a sweep of kvt-wk-
 	}{
 		{"own Linode", "kvt-wk-3e656e-cp", []string{run, "kvt-wk"}, true, true},
-		{"own volume (the plugin's tags)", "kvt-wk-3e656e-data-dev-0", []string{"kevaso", run}, true, true},
+		{"own volume (the provider's tags)", "kvt-wk-3e656e-data-dev-0", []string{"kevaso", run}, true, true},
 		{"own, untagged", "kvt-wk-3e656e-w1", nil, true, true},
 		{"own label, tagged otherwise", "kvt-wk-3e656e-w1", []string{"kevaso"}, false, false},
 		{"another run of the family", "kvt-wk-a1b2c3-cp", []string{"kvt-wk-a1b2c3", "kvt-wk"}, false, true},

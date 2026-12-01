@@ -1,8 +1,8 @@
 //go:build e2e
 
 // TestHA is the part of M16's "done when" that TestHA3 (three system nodes, the rules of
-// 2026-11-14) doesn't cover, on real Linodes: a cluster started on SQLite and moved to etcd with
-// kvoadm store migrate (step 7), then two system nodes and a light, state-only one, and losing a
+// 2026-11-14) doesn't cover, on real Linodes: a cluster started on SQLite and moved to etcd by
+// kvoadm system add (step 7), which adds a full system node and a light, db-only one, and losing a
 // full one (step 4). Linodes have no KVM, so the silos are containers (docker).
 //
 //	KEVASO_LINODE_TOKEN_FILE=~/linode-token.txt go test -tags e2e -v -run 'TestHA$' -timeout 90m ./test/e2e/
@@ -94,7 +94,7 @@ metadata: { name: ` + name + `, namespace: ` + h.ns + ` }
 spec:
   runtime: docker
   container: { image: docker.io/library/nginx:1.27-alpine }
-  resources: { memory: 64Mi }
+  resources: { requests: { memory: 64Mi } }
 `
 }
 
@@ -229,33 +229,49 @@ func haLight(t *testing.T, ctx context.Context, b *bed, k *kit, kevasod string) 
 	c, ms, ssh := h.c, h.ms, b.SSHFlags()
 
 	// 7. Started on SQLite, with objects and a worker, then switched to etcd.
-	t.Log(redact(c.MustKvoadm(append([]string{"init", "root@" + ms["m1"].Public, "--external-ip", ms["m1"].Public, "--kevasod", kevasod, "--name", "m1", "--cluster", "mig",
-		"--api-server", "https://" + ms["m1"].Public + ":6443"}, ssh...)...)))
+	c.MustKvoadm(initArgs(b.Key, "mig")...)
+	t.Log(redact(c.MustKvoadm(append(systemInstallArgs("root@"+ms["m1"].Public, "--external-ip", ms["m1"].Public, "--kevasod", kevasod, "--name", "m1",
+		"--api-server", "https://"+ms["m1"].Public+":6443"), ssh...)...)))
 	if cp := h.hosts()["m1"].Status.ControlPlane; cp == nil || cp.Store != "sqlite" {
 		t.Fatalf("m1's store: %+v", cp)
 	}
-	t.Log(c.MustKvoadm(append([]string{"host", "add", "root@" + ms["mw"].Public, "--external-ip", ms["mw"].Public, "--kevasod", kevasod, "--name", "mw",
-		"--install", "worker", "--runtime", "docker", "--region", b.Region}, ssh...)...))
+	t.Log(c.MustKvoadm(append(workerInstallArgs("root@"+ms["mw"].Public, "--external-ip", ms["mw"].Public, "--kevasod", kevasod, "--name", "mw",
+		"--runtime", "docker", "--region", b.Region), ssh...)...))
 	c.MustKvo("apiVersion: kevaso/v1\nkind: Namespace\nmetadata: { name: mig }\n---\n"+h.silo("keep")+"---\n"+h.silo("gone"), "apply", "-f", "-")
 	c.MustKvo("a value kept across the move", "create", "secret", "s1", "-n", "mig", "--from-file", "token=-")
 	h.running("keep", 8*time.Minute)
 	h.running("gone", 3*time.Minute)
-	if out, err := c.Kvoadm(append([]string{"host", "add", "root@" + ms["m2"].Public, "--external-ip", ms["m2"].Public, "--kevasod", kevasod, "--name", "m2", "--install", "control-plane"}, ssh...)...); err == nil || !strings.Contains(out, "kvoadm store migrate") {
-		t.Fatalf("host add --install control-plane on SQLite: want a refusal naming store migrate, got %v\n%s", err, out)
-	}
 	before := h.objects()
 	keep := h.one(ctx, ms["mw"], "keep")
 	agent := h.unitState(ctx, ms["mw"])
-	t.Logf("step 7: m1 on SQLite with %d objects; host add of a system node refused until migrated", len(before))
+	t.Logf("step 7: m1 on SQLite with %d objects", len(before))
 
-	t.Log(c.MustKvoadm(append([]string{"store", "migrate", "root@" + ms["m1"].Public}, ssh...)...))
+	// 7 and 4. Two system nodes, a full one and a light (db-only) one, in one kvoadm system add: it
+	// moves the cluster to etcd first (never from one voter to two, so both at once).
+	t.Log(c.MustKvoadm(append(controlPlaneAddArgs([]string{
+		hostArg("m2", "root@"+ms["m2"].Public, "external-ip="+ms["m2"].Public),
+		hostArg("light", "root@"+ms["light"].Public, "external-ip="+ms["light"].Public, "db-only"),
+	}, "--kevasod", kevasod), ssh...)...))
 	if cp := h.hosts()["m1"].Status.ControlPlane; cp == nil || cp.Store != "etcd" || cp.PeerURL == "" {
-		t.Fatalf("m1's store after migrate: %+v", cp)
+		t.Fatalf("m1's store after system add: %+v", cp)
 	}
 	if out, err := b.SSH(ctx, ms["m1"], "ls /var/lib/kevaso/store.db.migrated && ! ls /var/lib/kevaso/store.db"); err != nil {
 		t.Fatalf("store.db after the move: %v %s", err, out)
 	}
-	after := h.objects()
+	// Every object from before the move is unchanged; the only new ones are the Hosts of the two
+	// system nodes system add just made.
+	var after []string
+	added := map[string]bool{}
+	for _, o := range h.objects() {
+		if p, ok := hostObject(o, "m2", "light"); ok {
+			added[p] = true
+			continue
+		}
+		after = append(after, o)
+	}
+	if !added["m2"] || !added["light"] {
+		t.Fatalf("after system add, the Hosts of m2 and light: %v", added)
+	}
 	if strings.Join(before, "\n") != strings.Join(after, "\n") {
 		t.Fatalf("objects changed in the move:\nbefore:\n%s\nafter:\n%s", strings.Join(before, "\n"), strings.Join(after, "\n"))
 	}
@@ -278,9 +294,7 @@ func haLight(t *testing.T, ctx context.Context, b *bed, k *kit, kevasod string) 
 	}
 	t.Logf("step 7: all %d objects kept with their UIDs, the secret opens, mw's agent re-listed by itself (fresh started, gone removed)", len(after))
 
-	// 4. Two system nodes and a light one.
-	t.Log(c.MustKvoadm(append([]string{"host", "add", "root@" + ms["m2"].Public, "--external-ip", ms["m2"].Public, "--kevasod", kevasod, "--name", "m2", "--install", "control-plane"}, ssh...)...))
-	t.Log(c.MustKvoadm(append([]string{"host", "add", "root@" + ms["light"].Public, "--external-ip", ms["light"].Public, "--kevasod", kevasod, "--name", "light", "--install", "control-plane", "--state-only"}, ssh...)...))
+	// 4. Two system nodes and a light one: three voters.
 	eventually(t, "three voters", 3*time.Minute, func() (bool, string) {
 		hs, err := c.Hosts()
 		if err != nil {
@@ -339,4 +353,14 @@ func haLight(t *testing.T, ctx context.Context, b *bed, k *kit, kevasod string) 
 	}
 	t.Logf("step 4: with %s off, %s leads, writes go through (light's vote), a silo is scheduled, exec works; light still only votes", lead, other)
 	h.done(ctx)
+}
+
+// hostObject says whether o (a line of objects()) is the Host of one of names, and which.
+func hostObject(o string, names ...string) (string, bool) {
+	for _, n := range names {
+		if strings.HasPrefix(o, "hosts /"+n+" ") {
+			return n, true
+		}
+	}
+	return "", false
 }

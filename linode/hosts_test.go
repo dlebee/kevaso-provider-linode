@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"kevaso.com/core/sdk/kplugin"
+	"kevaso.com/core/sdk/khi"
 )
 
 // What the provider makes of a Linode's addresses, from instances in the shape GET
@@ -33,7 +33,7 @@ func TestHostAddressesFromInstances(t *testing.T) {
 		}
 		f.instances = append(f.instances, in)
 	}
-	hosts := []kplugin.Host{
+	hosts := []khi.Host{
 		{Name: "w1", ExternalIP: "172.105.10.20"},                       // the usual: kvoadm host add --external-ip PUBLIC
 		{Name: "w1-by-private", InternalIP: "192.168.139.44"},           // recognised by its private address too
 		{Name: "w2", ExternalIP: "172.105.10.21"},                       // no private address to report
@@ -44,7 +44,7 @@ func TestHostAddressesFromInstances(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []kplugin.HostInfo{
+	want := []khi.HostInfo{
 		{Name: "w1", ID: "21", Region: "ca-central", PrivateAddress: "192.168.139.44"},
 		{Name: "w1-by-private", ID: "21", Region: "ca-central", PrivateAddress: "192.168.139.44"},
 		{Name: "w2", ID: "22", Region: "ca-central"},

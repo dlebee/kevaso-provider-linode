@@ -19,8 +19,8 @@ import (
 )
 
 // cluster is a control plane and two docker workers on Linodes, installed with kvoadm, with this
-// provider's plugin (controller side on the control plane, node side on the workers), and the
-// CLIs for here.
+// provider (a Provider applied with kvo: its node side on the workers, its controller side on one
+// of them), and the CLIs for here.
 type fleet struct {
 	b                            *bed
 	ctx                          context.Context
@@ -55,7 +55,7 @@ func newCluster(t *testing.T, ctx context.Context, b *bed) *fleet {
 		kvo:     build(t, ctx, bin, "kvo", "kevaso.com/core/cmd/kvo", false),
 		kevasod: build(t, ctx, bin, "kevasod", "kevaso.com/core/cmd/kevasod", true),
 		plugin:  build(t, ctx, bin, "kevaso-provider-linode", "kevaso.com/provider-linode/cmd/kevaso-provider-linode", true),
-		ssh:     []string{"--ssh-key", b.Key, "--accept-host-key-on-first-use"},
+		ssh:     b.SSHFlags(),
 	}
 	home := t.TempDir()
 	if b.State != "" {
@@ -65,7 +65,7 @@ func newCluster(t *testing.T, ctx context.Context, b *bed) *fleet {
 	c.env = append(os.Environ(), "HOME="+home, "KVO_CONFIG="+filepath.Join(home, ".kevaso", "config.yaml"), "KVO_SERVER=", "KVO_TOKEN=")
 	_, c.env, _ = linodetest.AdminKvoEnv(home, c.env) // a kept cluster: its admin context, if any
 	if ms, ok := b.Restore(t); ok {
-		c.ssh = []string{"--ssh-key", b.Key, "--accept-host-key-on-first-use"}
+		c.ssh = b.SSHFlags()
 		c.cp, c.w1, c.w2 = ms["cp"], ms["w1"], ms["w2"]
 		t.Logf("reusing the cluster in %s: cp %s, w1 %s, w2 %s", b.State, c.cp.Public, c.w1.Public, c.w2.Public)
 		c.diagnoseOnFailure(t)
@@ -121,31 +121,20 @@ func (c *fleet) diagnoseOnFailure(t *testing.T) {
 // install makes the cluster on fresh machines.
 func (c *fleet) install(t *testing.T) {
 	b := c.b
-	out := c.must(t, "", c.kvoadm, append([]string{"init", "root@" + c.cp.Public, "--external-ip", c.cp.Public, "--kevasod", c.kevasod, "--name", "cp", "--cluster", "e2e",
-		"--api-server", "https://" + c.cp.Public + ":6443"}, c.ssh...)...)
+	c.must(t, "", c.kvoadm, initArgs(b.Key, "e2e")...)
+	out := c.must(t, "", c.kvoadm, append(systemInstallArgs("root@"+c.cp.Public, "--external-ip", c.cp.Public, "--kevasod", c.kevasod, "--name", "cp",
+		"--api-server", "https://"+c.cp.Public+":6443"), c.ssh...)...)
 	if !regexp.MustCompile(`KVR1-`).MatchString(out) {
 		t.Fatalf("no recovery key printed:\n%s", out)
 	}
 	// kvo's own context is a plain user since core's per-cluster kvoadm config: the admin's work
-	// here goes through the admin context init wrote.
+	// here goes through the admin context system install wrote.
 	_, c.env, _ = linodetest.AdminKvoEnv(c.home, c.env)
 	for name, m := range map[string]machine{"w1": c.w1, "w2": c.w2} {
-		t.Log(c.must(t, "", c.kvoadm, append([]string{"host", "add", "root@" + m.Public, "--external-ip", m.Public, "--kevasod", c.kevasod, "--name", name,
-			"--install", "worker", "--runtime", "docker", "--region", b.Region}, c.ssh...)...))
+		t.Log(c.must(t, "", c.kvoadm, append(workerInstallArgs("root@"+m.Public, "--external-ip", m.Public, "--kevasod", c.kevasod, "--name", name,
+			"--runtime", "docker", "--region", b.Region), c.ssh...)...))
 	}
-	cfgFile := filepath.Join(t.TempDir(), "linode.json")
-	_ = os.WriteFile(cfgFile, []byte(fmt.Sprintf(`{"tags": [%q], "labelPrefix": %q}`, b.Tag, b.Tag+"-")), 0o644)
-	tokenFile := os.Getenv("KEVASO_LINODE_TOKEN_FILE")
-	c.must(t, "", c.kvo, "create", "clustersecret", "linode", "--from-file", "token="+tokenFile)
-	c.must(t, grantClusterSecrets("linode", "linode"), c.kvo, "apply", "-f", "-")
-	t.Log(c.must(t, "", c.kvoadm, append([]string{"plugin", "install", "root@" + c.cp.Public, "--name", "linode", "--binary", c.plugin, "--manifest", manifestFile(t),
-		"--cluster-secret", "linode", "--config", cfgFile}, c.ssh...)...))
-	nodeCfg := filepath.Join(t.TempDir(), "node.json")
-	_ = os.WriteFile(nodeCfg, []byte(fmt.Sprintf(`{"region": %q}`, b.Region)), 0o644)
-	for _, w := range []machine{c.w1, c.w2} {
-		t.Log(c.must(t, "", c.kvoadm, append([]string{"plugin", "install", "root@" + w.Public, "--name", "linode", "--binary", c.plugin, "--manifest", manifestFile(t),
-			"--side", "node", "--config", nodeCfg}, c.ssh...)...))
-	}
+	installLinode(t, b, func(stdin string, args ...string) (string, error) { return c.sh(stdin, c.kvo, args...) }, c.plugin, c.cp, "w1", "w2")
 	c.eventually(t, "the workers Ready and recognised as Linodes", 4*time.Minute, func() (bool, string) {
 		var seen []string
 		n := 0
@@ -164,25 +153,6 @@ func (c *fleet) install(t *testing.T) {
 		return n == 2, strings.Join(seen, "; ")
 	})
 	c.must(t, "apiVersion: kevaso/v1\nkind: Namespace\nmetadata: { name: e2e }\n", c.kvo, "apply", "-f", "-")
-}
-
-// grantClusterSecrets is what a host needs before it will fetch names for plugin: a cluster
-// role pinned to those names, bound to service account plugin-NAME in kevaso-system.
-// Install creates the account.
-func grantClusterSecrets(plugin string, names ...string) string {
-	return fmt.Sprintf(`apiVersion: kevaso/v1
-kind: ClusterRole
-metadata: { name: %[1]s-secrets }
-rules:
-  - { verbs: [get], resources: [clustersecrets/value], resourceNames: [%[2]s] }
----
-apiVersion: kevaso/v1
-kind: ClusterRoleBinding
-metadata: { name: %[1]s-secrets }
-roleRef: { kind: ClusterRole, name: %[1]s-secrets }
-subjects:
-  - { kind: ServiceAccount, name: plugin-%[1]s, namespace: kevaso-system }
-`, plugin, strings.Join(names, ", "))
 }
 
 func (c *fleet) cmd(stdin string, extraEnv []string, name string, args ...string) *exec.Cmd {
@@ -206,7 +176,16 @@ func (c *fleet) must(t *testing.T, stdin string, name string, args ...string) st
 }
 
 // inE2E puts -n e2e among kvo's flags: before any "--", after which everything is the command's.
+// Args that already name a namespace (or all of them) are left as they are: kvo takes the last -n.
 func inE2E(args []string) []string {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "-n" || a == "--namespace" || strings.HasPrefix(a, "--namespace=") || a == "-A" || a == "--all-namespaces" {
+			return args
+		}
+	}
 	for i, a := range args {
 		if a == "--" {
 			return append(append(append([]string(nil), args[:i]...), "-n", "e2e"), args[i:]...)

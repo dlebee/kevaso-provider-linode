@@ -133,7 +133,7 @@ metadata: { name: six, namespace: e2e }
 spec:
   runtime: docker
   container: { image: docker.io/library/python:3.12-slim, command: `+echo6Command("six", port)+` }
-  resources: { memory: 128Mi }   # no CPU asked: a nanode has 1, which web takes
+  resources: { requests: { memory: 128Mi } }   # no CPU asked: a nanode has 1, which web takes
   ports: [{ name: web, port: `+fmt.Sprint(port)+` }]
   services:
     - { name: six, type: HostPort, ports: [{ port: web }] }

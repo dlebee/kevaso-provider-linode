@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"kevaso.com/core/sdk/kplugin"
+	"kevaso.com/core/sdk/ksi"
 )
 
 // K-041: a call to an API that doesn't answer gives up within the call's deadline and says so; a
@@ -25,7 +25,7 @@ func TestCallsGiveUpInBoundedTime(t *testing.T) {
 	c.SetBaseURL(hang.URL)
 	p := &Provider{API: c, Tags: []string{"kevaso"}, CallTimeout: 300 * time.Millisecond}
 	start := time.Now()
-	_, err := p.EnsureVolume(context.Background(), kplugin.Volume{Class: ClassBlock, ID: "u/d", Name: "kvo-a-b-c-1", SizeBytes: 1, Region: "ca-central"})
+	_, err := p.EnsureVolume(context.Background(), ksi.Volume{Class: ClassBlock, ID: "u/d", Name: "kvo-a-b-c-1", SizeBytes: 1, Region: "ca-central"})
 	if took := time.Since(start); err == nil || took > 3*time.Second || !strings.Contains(err.Error(), "gave up") {
 		t.Fatalf("a silent API: %v after %v", err, took)
 	}
@@ -46,7 +46,7 @@ func TestCallsGiveUpInBoundedTime(t *testing.T) {
 	p = &Provider{API: c, Tags: []string{"kevaso"}}
 	hits.Store(0)
 	start = time.Now()
-	_, err = p.EnsureVolume(context.Background(), kplugin.Volume{Class: ClassBlock, ID: "u/d", Name: "kvo-a-b-c-1", SizeBytes: 1, Region: "ca-central"})
+	_, err = p.EnsureVolume(context.Background(), ksi.Volume{Class: ClassBlock, ID: "u/d", Name: "kvo-a-b-c-1", SizeBytes: 1, Region: "ca-central"})
 	if err == nil || hits.Load() != 1+Retries {
 		t.Fatalf("a rate-limited API: %v, asked %d times (want %d)", err, hits.Load(), 1+Retries)
 	}

@@ -17,7 +17,8 @@ import (
 
 // TestWorkloads proves, on real Linodes, workload features that were only run in-process before:
 // port leases with the hosts' real nftables (design §7.2d), terminals and files (kvo exec -it,
-// kvo ssh, kvo cp), plugin operators installed over SSH and systemd (ADR 0006), and moves between
+// kvo ssh, kvo cp), an operator installed with kvo (its kinds, and its controller as silos pulling
+// from a registry in the test), and moves between
 // hosts, by hand and on host loss (design §0.3). One cluster serves them all: a control plane
 // and two docker workers. Moves go last: they power a worker off.
 //
@@ -170,7 +171,7 @@ spec:
   container:
     image: %s
     command: [python3, -u, -c, %s]
-  resources: { memory: 64Mi }
+  resources: { requests: { memory: 64Mi } }
   ports: [{ name: web, port: %d }, { name: debug, port: %d }]
   services:
     - { type: HostPort, ports: [{ port: web }, { port: debug, %s }] }
@@ -473,7 +474,7 @@ spec:
   container:
     image: `+pyImage+`
     command: [python3, -c, "import time\nwhile True: time.sleep(3600)"]
-  resources: { memory: 96Mi }
+  resources: { requests: { memory: 96Mi } }
 `)
 	info := c.running(t, "term", 6*time.Minute)
 	host := c.host(info.Status.Host)
