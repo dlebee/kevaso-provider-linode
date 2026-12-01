@@ -40,7 +40,7 @@ type Provider struct {
 // Registered. kvo runs kvo as the cluster's admin. It returns the provider's name.
 func (b *Bed) InstallProvider(kvo func(stdin string, args ...string) (string, error), p Provider) string {
 	b.T.Helper()
-	m, name, controller := b.providerManifest(p)
+	m, name, controller := b.providerManifest(kvo, p)
 	if p.Secret != "" {
 		if out, err := kvo("apiVersion: kevaso/v1\nkind: Namespace\nmetadata: { name: kevaso-system }\n", "apply", "-f", "-"); err != nil {
 			b.T.Fatalf("kvo apply namespace kevaso-system: %v\n%s", err, out)
@@ -67,7 +67,7 @@ func (b *Bed) InstallProvider(kvo func(stdin string, args ...string) (string, er
 
 // providerManifest serves p.Binary on p.Serve and returns p.Manifest filled in for it, its name,
 // and whether it has a controller side.
-func (b *Bed) providerManifest(p Provider) (string, string, bool) {
+func (b *Bed) providerManifest(kvo func(stdin string, args ...string) (string, error), p Provider) (string, string, bool) {
 	b.T.Helper()
 	raw, err := os.ReadFile(p.Manifest)
 	if err != nil {
@@ -78,6 +78,11 @@ func (b *Bed) providerManifest(p Provider) (string, string, bool) {
 		b.T.Fatalf("%s: %v", p.Manifest, err)
 	}
 	base := b.ServeBuild(p.Serve, m.Name, p.Binary, m.Files)
+	if mesh := meshAddress(kvo, p.Serve); mesh != "" {
+		// Core's host firewall drops new connections from outside on the serving host's public
+		// and private addresses; the mesh is an inside interface, so the workers fetch over it.
+		base = strings.Replace(base, "//"+p.Serve.Public+":", "//"+mesh+":", 1)
+	}
 	out, err := m.Fill(base, fileSHA256(b, p.Binary), p.Config)
 	if err != nil {
 		b.T.Fatalf("%s: %v", p.Manifest, err)
@@ -168,8 +173,9 @@ func amd64Sources(spec map[string]any) []map[string]any {
 }
 
 // ServeBuild copies bin to m under each of files, in a folder of the provider's own, and makes
-// sure an HTTP server serves it on m's public address (one server for every provider of the run,
-// started once; a system node's nftables lets the workers reach it). It returns the base URL.
+// sure an HTTP server serves it on m (every address; one server for every provider of the run,
+// started once). It returns the base URL on m's public address; InstallProvider uses m's mesh
+// address instead when m is a host of the cluster.
 func (b *Bed) ServeBuild(m Machine, name, bin string, files []string) string {
 	b.T.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -191,9 +197,9 @@ func (b *Bed) ServeBuild(m Machine, name, bin string, files []string) string {
 			b.T.Fatalf("serve %s: %v\n%s", fn, err, out)
 		}
 	}
-	start := fmt.Sprintf("ss -ltn 'sport = :%d' | grep -q LISTEN || { { cd /srv/kvt-builds && setsid nohup python3 -m http.server %d --bind %s; } >/var/log/kvt-builds.log 2>&1 </dev/null & }; "+
+	start := fmt.Sprintf("ss -ltn 'sport = :%d' | grep -q LISTEN || { { cd /srv/kvt-builds && setsid nohup python3 -m http.server %d --bind 0.0.0.0; } >/var/log/kvt-builds.log 2>&1 </dev/null & }; "+
 		"for i in $(seq 1 20); do ss -ltn 'sport = :%d' | grep -q LISTEN && exit 0; sleep 0.5; done; cat /var/log/kvt-builds.log; exit 1",
-		ServePort, ServePort, m.Public, ServePort)
+		ServePort, ServePort, ServePort)
 	if out, err := b.SSH(ctx, m, start); err != nil {
 		b.T.Fatalf("HTTP server for the builds on %s: %v\n%s", m.Public, err, out)
 	}
@@ -310,4 +316,37 @@ func fileSHA256(b *Bed, p string) string {
 		b.T.Fatal(err)
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// meshAddress is the mesh address of the cluster's Host on m (matched by its external or internal
+// address), or "" when m isn't one of the cluster's hosts or has none yet.
+func meshAddress(kvo func(stdin string, args ...string) (string, error), m Machine) string {
+	out, err := kvo("", "get", "hosts", "-o", "json")
+	if err != nil {
+		return ""
+	}
+	hs, err := DecodeList[struct {
+		Spec struct {
+			InternalIP string `json:"internalIP"`
+			ExternalIP string `json:"externalIP"`
+		} `json:"spec"`
+		Status struct {
+			Network struct {
+				MeshIP string `json:"meshIP"`
+			} `json:"network"`
+		} `json:"status"`
+	}](out)
+	if err != nil {
+		return ""
+	}
+	for _, h := range hs {
+		// A host installed without --internal-ip/--external-ip has its public address as its
+		// internal IP: match either of the host's addresses to either of the machine's.
+		for _, a := range []string{h.Spec.InternalIP, h.Spec.ExternalIP} {
+			if a != "" && (a == m.Public || a == m.Private) {
+				return h.Status.Network.MeshIP
+			}
+		}
+	}
+	return ""
 }

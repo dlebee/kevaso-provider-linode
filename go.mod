@@ -11,9 +11,9 @@ require (
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/crypto v0.59.0
 	google.golang.org/protobuf v1.36.12
-	kevaso.com/core v0.1.0-rc.16.0.20261201051639-96d26581064e
-	kevaso.com/core/api v0.0.0-20261201051639-96d26581064e
-	kevaso.com/core/sdk v0.0.0-20261201051639-96d26581064e
+	kevaso.com/core v0.1.0-rc.17.0.20261201132612-6f552e01335e
+	kevaso.com/core/api v0.0.0-20261201132612-6f552e01335e
+	kevaso.com/core/sdk v0.0.0-20261201132612-6f552e01335e
 )
 
 require (

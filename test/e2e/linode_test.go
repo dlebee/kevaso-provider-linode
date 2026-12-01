@@ -365,18 +365,20 @@ spec:
 	// plane, so it is restarted elsewhere only after its own host reports FenceStopped for its latest
 	// start; a host that is shut down can't report, so nothing starts it on the other worker. A person
 	// runs kvo move silo edge -n e2e --to HOST --confirm-fenced --recreate, and the address answers there.
-	// Its traffic out is checked against api.ipify.org, by address: nothing leaves without a Grant,
-	// and a grant to a name goes through the egress gate (not from the silo's own source), so the
-	// grant opens the name's IPv4 addresses (resolved here) on port 80 and edge asks one by address.
+	// Its traffic out is checked against api.ipify.org, by address. Egress is open by default; an
+	// EgressPolicy selects edge (by label) and allows only api.ipify.org's IPv4 addresses (resolved
+	// here) on port 80, by CIDR, so they stay on the host firewall's path and leave from edge's own
+	// source (a rule by name would go through the egress gate). Anything else is refused.
 	ipify := ipv4sOf(t, "api.ipify.org")
 	var ipifyRules strings.Builder
 	for _, a := range ipify {
 		fmt.Fprintf(&ipifyRules, "    - { to: %q, ports: [\"80\"] }\n", a+"/32")
 	}
 	must(`apiVersion: kevaso/v1
-kind: Grant
+kind: EgressPolicy
 metadata: { name: ipify, namespace: e2e }
 spec:
+  siloSelector: { app: edge }
   egress:
 `+ipifyRules.String()+`---
 apiVersion: kevaso/v1
@@ -386,7 +388,7 @@ spec: { type: Provider, provider: linode, region: `+b.Region+` }
 ---
 apiVersion: kevaso/v1
 kind: Silo
-metadata: { name: edge, namespace: e2e }
+metadata: { name: edge, namespace: e2e, labels: { app: edge } }
 spec:
   runtime: docker
   container:
@@ -394,7 +396,6 @@ spec:
     command: [sh, -c, "echo edge answers > /usr/share/nginx/html/index.html && exec nginx -g 'daemon off;'"]
   resources: { requests: { cpu: 1, memory: 256Mi } }
   availability: { onHostLoss: Recreate, onControlPlaneLoss: Stop, after: 30s }
-  grants: [ipify]
   ports: [{ name: http, port: 80 }]
   services:
     - name: edge
@@ -447,6 +448,13 @@ spec:
 		}
 		egressFrom(addr)
 		t.Logf("edge's traffic out leaves from %s (egress.source ip: edge)", addr)
+		// The policy restricts: an address it doesn't list (example.com, by
+		// address, on 80) is refused, while api.ipify.org still answers.
+		unlisted := ipv4sOf(t, "example.com")[0]
+		if out, err := sh("", kvo, "exec", "silo", "edge", "-n", "e2e", "--", "wget", "-qO-", "-T", "8", "http://"+unlisted+"/"); err == nil {
+			t.Fatalf("edge reached %s, which its EgressPolicy doesn't list: %s", unlisted, firstLine(out))
+		}
+		t.Logf("edge, selected by EgressPolicy ipify, is refused %s:80 (not listed)", unlisted)
 		down := map[string]machine{"w1": w1, "w2": w2}[first]
 		if err := b.API.ShutdownInstance(ctx, down.ID); err != nil {
 			t.Fatal(err)
@@ -967,7 +975,7 @@ func testNodeBalancer(t *testing.T, web siloStatus, host machine, eventually fun
 	}
 }
 
-// ipv4sOf resolves name's IPv4 addresses here (to grant them by address).
+// ipv4sOf resolves name's IPv4 addresses here (to allow them by address).
 func ipv4sOf(t *testing.T, name string) []string {
 	t.Helper()
 	ips, err := net.LookupIP(name)
