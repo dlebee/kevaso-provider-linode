@@ -1299,9 +1299,9 @@ func ha3Wipe(t *testing.T, h *ha3) {
 
 // ha3Restore (f): a backup taken; a silo with a volume made after it on w1; the three system
 // nodes reset and the cluster restored from the backup (kvoadm system install --restore on cp1, the other two
-// added again). The workers take the restored control plane as a new history (no hold); the silo
-// made after the backup, which the restored state doesn't know, keeps running on w1 with its
-// volume, and w1 lists it as kept.
+// added again). The workers take the restored control plane as a new history (no hold): it is the
+// desired state, so w1 removes the silo made after the backup, which the restored state doesn't
+// know, and keeps its local volume's data; old, in the backup, keeps running on w2.
 func ha3Restore(t *testing.T, h *ha3) {
 	const ns = "ha-f"
 	h.namespace(t, ns)
@@ -1321,7 +1321,7 @@ func ha3Restore(t *testing.T, h *ha3) {
 		siloYAML(ns, "late", "w1", "volumes: [{ name: data, claim: late-data, mountPath: /data }]"))
 	late := h.waitRunning(t, ns, 10*time.Minute, "late")["late"]
 	h.c.MustKvo("", "exec", "silo", "late", "-n", ns, "--", "sh", "-c", "echo kept > /data/marker && sync")
-	lateC := h.one(t, "w1", late.Metadata.UID)
+	h.one(t, "w1", late.Metadata.UID)
 	// The volume as the container has it mounted (a docker volume for the docker runtime).
 	volDir := strings.TrimSpace(h.mustSh(t, "w1", "docker inspect $(docker ps -q --filter label=kevaso.com/uid="+late.Metadata.UID+
 		" --filter label=kevaso.com/name | head -1) -f '{{range .Mounts}}{{if eq .Destination \"/data\"}}{{.Source}}{{end}}{{end}}'"))
@@ -1364,26 +1364,20 @@ func ha3Restore(t *testing.T, h *ha3) {
 	if o, err := h.c.Kvo("", "get", "silo", "late", "-n", ns); err == nil {
 		t.Fatalf("f: the restored state knows the silo made after the backup: %s", o)
 	}
-	time.Sleep(time.Minute) // a resync or two on the workers
-	if got := h.one(t, "w1", late.Metadata.UID); got != lateC {
-		t.Errorf("f: late restarted on w1: %s, was %s", got, lateC)
-	}
+	// The restored state is the desired state: w1 removes late, which it doesn't place there.
+	eventually(t, "w1 removes late (not in the restored state)", 5*time.Minute, func() (bool, string) {
+		cs, err := h.containers("w1", late.Metadata.UID)
+		return err == nil && len(cs) == 0, fmt.Sprint(cs, err)
+	})
+	time.Sleep(time.Minute) // a resync or two more: nothing else goes
 	if out, _ := h.sh("w1", "cat "+volDir+"/marker 2>&1"); !strings.Contains(out, "kept") {
-		t.Errorf("f: late's volume on w1 lost its data: %s", out)
+		t.Errorf("f: late's local volume data on w1 (%s) wasn't kept: %s", volDir, out)
 	}
 	if got := h.one(t, "w2", ss["old"].Metadata.UID); got != oldC {
 		t.Errorf("f: old (in the backup) restarted on w2: %s, was %s", got, oldC)
 	}
-	eventually(t, "w1 lists late as kept", 3*time.Minute, func() (bool, string) {
-		st, _, msg := condition(h.hosts(t)["w1"], "KeptSilos")
-		return st == "True" && strings.Contains(msg, ns+"/late"), st + " " + msg
-	})
-	if _, _, msg := condition(h.hosts(t)["w1"], "KeptSilos"); !strings.Contains(msg, late.Metadata.UID[:8]) {
-		t.Errorf("f: KeptSilos doesn't name late by its UID (%s…): %s", late.Metadata.UID[:8], msg)
-	}
-	_, _, kept := condition(h.hosts(t)["w1"], "KeptSilos")
-	t.Logf("f: workers took the restore as a new history; late kept running on w1 with its volume's data; w1 says: %s", kept)
-	j, _ := h.sh("w1", "journalctl -u kevasod --no-pager --since '-15min' | grep -i keeping | tail -3")
+	t.Log("f: workers took the restore as a new history; w1 removed late and kept its volume's data; old kept running on w2")
+	j, _ := h.sh("w1", "journalctl -u kevasod --no-pager --since '-15min' | grep -iE 'new history|doesn.t have it|wiped' | tail -5")
 	t.Logf("f: w1's journal: %s", strings.TrimSpace(j))
 
 	// The other two system nodes, added again (both in one kvoadm system add): the cluster is whole.
