@@ -76,6 +76,10 @@ kvo apply -f bin/provider.yaml
 kvo apply -f examples/storageclass.yaml
 ```
 
+The example class sets `allowVolumeExpansion: true` (core's default is `false`): raising a claim's
+`spec.size` resizes its Linode volume (whole GiB, never smaller), and the host it's attached to then
+grows the file system.
+
 The Provider's `spec.devicePrefixes` says where its volumes' devices are
 (`/dev/disk/by-id/scsi-0Linode_Volume_…`): kevasod refuses any other device it answers.
 Its `spec.config` (strings) takes:
