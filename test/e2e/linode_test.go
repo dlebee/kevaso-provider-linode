@@ -344,13 +344,14 @@ spec:
 			vs := volumes()
 			return len(vs) == 0, fmt.Sprint(vs)
 		})
+		const claimed = "; its volume stayed its claim's, and went with the claim and its Volume"
 		switch {
 		case nb && dns:
-			t.Log("deleting the silo deleted its NodeBalancer, its volume and its DNS records")
+			t.Log("deleting the silo deleted its NodeBalancer and its DNS records" + claimed)
 		case nb:
-			t.Log("deleting the silo deleted its NodeBalancer and its volume")
+			t.Log("deleting the silo deleted its NodeBalancer" + claimed)
 		default:
-			t.Log("deleting the silo detached and deleted its volume")
+			t.Log("deleting the silo detached its volume" + claimed)
 		}
 
 		// 5b. No floating IPv6 on Linode: an IPv6 Provider IP is refused at apply, with the reason.
