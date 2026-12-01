@@ -18,22 +18,27 @@ import (
 //
 //   - SSH is never locked out: a fresh connection from this machine (the internet) and from a
 //     Linode outside the cluster opens on every host, at every step;
+//
 //   - a listener of a host's own isn't reachable from the internet (nor over Linode's shared
 //     private network, from a Linode that isn't in the cluster);
+//
 //   - a HostPort Service answers only its sources: the outside Linode, listed, gets in; this
 //     machine and the cluster's other hosts, not listed, don't; nor is the port open on the host
 //     the silo isn't on;
+//
 //   - a LoadBalancer Service's NodeBalancer still reaches its backend through the input drop,
 //     while the node port stays closed to the internet;
+//
 //   - the mesh works between the Linodes: the hosts ping each other's mesh addresses, and a silo
 //     on one worker reaches another's Internal service (its allowFrom lists it) on the other;
+//
 //   - a restart of kevasod keeps it all (the kept rules are loaded again).
 //
-//	cp      system node (Linode)
-//	w1, w2  docker workers (Linodes)
-//	client  a Linode outside the cluster: "the internet", with an address a HostPort lists
+//     cp      system node (Linode)
+//     w1, w2  docker workers (Linodes)
+//     client  a Linode outside the cluster: "the internet", with an address a HostPort lists
 //
-//	KEVASO_LINODE_TOKEN_FILE=~/linode-token.txt go test -tags e2e -v -run TestHostFirewall -timeout 90m ./test/e2e/
+//     KEVASO_LINODE_TOKEN_FILE=~/linode-token.txt go test -tags e2e -v -run TestHostFirewall -timeout 90m ./test/e2e/
 func TestHostFirewall(t *testing.T) {
 	tokenFile := os.Getenv("KEVASO_LINODE_TOKEN_FILE")
 	if tokenFile == "" {
