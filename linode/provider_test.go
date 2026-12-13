@@ -293,6 +293,30 @@ func TestDNS(t *testing.T) {
 	if err := p.DeleteRecord(ctx, txt); err != nil {
 		t.Fatal(err)
 	}
+	// A CNAME beside the A at another name: its own record set; the owner record stays while
+	// either is left.
+	cname := kdi.Record{Provider: DNSName, Name: "www.shop.example.com", Type: "CNAME", Values: []string{"api.shop.example.com"}, TTL: 120, Owner: r.Owner}
+	if err := p.EnsureRecord(ctx, cname); err != nil {
+		t.Fatal(err)
+	}
+	if got := recs(2); !strings.Contains(got, "TXT _kevaso-owner.www kevaso:c/ingress/shop/api; CNAME www api.shop.example.com") {
+		t.Fatalf("CNAME: %s", got)
+	}
+	// A TXT and a CNAME of one owner at one name: deleting the TXT keeps the owner record, as a
+	// CNAME is still there.
+	note := kdi.Record{Provider: DNSName, Name: "www.shop.example.com", Type: "TXT", Values: []string{"hello"}, Owner: r.Owner}
+	if err := p.EnsureRecord(ctx, note); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.DeleteRecord(ctx, note); err != nil {
+		t.Fatal(err)
+	}
+	if got := recs(2); !strings.Contains(got, "TXT _kevaso-owner.www") || !strings.Contains(got, "CNAME www api.shop.example.com") {
+		t.Fatalf("after deleting the TXT beside the CNAME: %s", got)
+	}
+	if err := p.DeleteRecord(ctx, cname); err != nil {
+		t.Fatal(err)
+	}
 	if err := p.DeleteRecord(ctx, r); err != nil {
 		t.Fatal(err)
 	}

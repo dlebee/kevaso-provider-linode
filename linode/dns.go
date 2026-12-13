@@ -181,7 +181,7 @@ func (p *Provider) DeleteRecord(ctx context.Context, r kdi.Record) error {
 	}
 	left := false
 	for typ, xs := range rs.byType {
-		if typ != r.Type && (typ == "A" || typ == "AAAA" || typ == "TXT") && len(xs) > 0 {
+		if typ != r.Type && (typ == "A" || typ == "AAAA" || typ == "TXT" || typ == "CNAME") && len(xs) > 0 {
 			left = true
 		}
 	}

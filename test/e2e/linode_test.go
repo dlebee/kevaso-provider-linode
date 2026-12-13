@@ -22,6 +22,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"regexp"
@@ -231,7 +232,7 @@ metadata: { name: linode }
 spec:
   controller: { driver: nginx, silo: web, namespace: e2e }
   dns: { provider: linode, ttl: 30 }
-  hosts: [{ host: shop.` + zone + `, namespaces: [e2e] }]   # a host must be assigned to be claimed (core #12)
+  hosts: [{ host: "*.` + zone + `", namespaces: [e2e] }]   # names must be assigned to be claimed (core #12); DNSRecords too
 ---
 apiVersion: kevaso/v1
 kind: Ingress
@@ -289,7 +290,7 @@ spec:
 				return err == nil && len(addrs) == 1 && addrs[0] == web.Status.Service.LoadBalancerIP, fmt.Sprint(addrs, err)
 			})
 			t.Logf("shop.%s → %s on ns1.linode.com", zone, web.Status.Service.LoadBalancerIP)
-			must("", kvo, "delete", "ingress", "shop", "-n", "e2e")
+			testDNSRecords(t, ctx, b, zone, web.Status.Service.LoadBalancerIP, web.Status.Service.LoadBalancerIPv6, must, kvo, eventually)
 			// The class is cluster-wide and names e2e (its controller, its hosts): a namespace named from
 			// outside isn't deleted (step 8), so it goes with the DNS part.
 			must("", kvo, "delete", "ingressclass", "linode")
@@ -329,7 +330,7 @@ spec:
 					if d.Domain == zone {
 						rs, _ := b.API.ListDomainRecords(ctx, d.ID, nil)
 						for _, r := range rs {
-							if r.Type == linodego.RecordTypeA || r.Type == linodego.RecordTypeTXT {
+							if r.Type == linodego.RecordTypeA || r.Type == linodego.RecordTypeTXT || r.Type == linodego.RecordTypeCNAME {
 								recs++
 							}
 						}
@@ -1008,4 +1009,86 @@ func get(url string) (string, error) {
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	return string(b), err
+}
+
+// testDNSRecords: DNSRecords on real Linode DNS. The Ingress's own record is a DNSRecord it owns; a
+// TXT written by hand at the same name lives beside it (one owner mark per namespace), and a CNAME
+// at another name points at it. Deleting the Ingress takes only its A record; deleting the hand-made
+// records takes theirs and the owner marks. Checked through the Linode API.
+func testDNSRecords(t *testing.T, ctx context.Context, b *bed, zone, addr, addr6 string, must func(string, string, ...string) string, kvo string,
+	eventually func(string, time.Duration, func() (bool, string))) {
+	t.Helper()
+	records := func() map[string]bool {
+		out := map[string]bool{}
+		ds, _ := b.API.ListDomains(ctx, nil)
+		for _, d := range ds {
+			if d.Domain != zone {
+				continue
+			}
+			rs, _ := b.API.ListDomainRecords(ctx, d.ID, nil)
+			for _, r := range rs {
+				target := strings.Trim(r.Target, `"`)
+				if a, err := netip.ParseAddr(target); err == nil {
+					target = a.String() // an IPv6 address as Kevaso writes it
+				}
+				out[fmt.Sprintf("%s %s %s", r.Type, r.Name, target)] = true
+			}
+		}
+		return out
+	}
+	dump := func(m map[string]bool) string {
+		var ks []string
+		for k := range m {
+			ks = append(ks, k)
+		}
+		slices.Sort(ks)
+		return strings.Join(ks, "; ")
+	}
+	must(`apiVersion: kevaso/v1
+kind: DNSRecord
+metadata: { name: shop-verify, namespace: e2e }
+spec: { provider: linode, name: shop.`+zone+`, type: TXT, values: ["kevaso-e2e-verify"], ttl: 30 }
+---
+apiVersion: kevaso/v1
+kind: DNSRecord
+metadata: { name: www, namespace: e2e }
+spec: { provider: linode, name: www.`+zone+`, type: CNAME, values: [shop.`+zone+`], ttl: 30 }
+---
+apiVersion: kevaso/v1
+kind: DNSRecord
+metadata: { name: api, namespace: e2e }
+spec: { provider: linode, name: api.`+zone+`, target: { service: web }, ttl: 30 }
+`, kvo, "apply", "-f", "-")
+	// api points at the web service: its NodeBalancer's IPv4 (A) and IPv6 (AAAA), no type given.
+	apiUp := func(r map[string]bool) bool { return r["A api "+addr] && (addr6 == "" || r["AAAA api "+addr6]) }
+	eventually("the TXT beside the Ingress's A, the CNAME, and api at web's NodeBalancer, in Linode DNS", 5*time.Minute, func() (bool, string) {
+		r := records()
+		return r["A shop "+addr] && r["TXT shop kevaso-e2e-verify"] && r["CNAME www shop."+zone] && apiUp(r), dump(r)
+	})
+	if addr6 == "" {
+		t.Errorf("web's NodeBalancer has no IPv6 on its status: api's AAAA is NOT tested")
+	}
+	got := must("", kvo, "get", "dnsrecords", "-n", "e2e")
+	if strings.Count(got, "yes") != 4 || !strings.Contains(got, "ingress/shop") || !strings.Contains(got, "service/web") {
+		t.Fatalf("kvo get dnsrecords: want 4 published, one from ingress/shop, one at service/web:\n%s", got)
+	}
+	t.Logf("kvo get dnsrecords -n e2e:\n%s", got)
+	must("", kvo, "delete", "ingress", "shop", "-n", "e2e")
+	eventually("the Ingress's A record gone, the TXT, CNAME and api kept", 5*time.Minute, func() (bool, string) {
+		r := records()
+		return !r["A shop "+addr] && r["TXT shop kevaso-e2e-verify"] && r["CNAME www shop."+zone] && apiUp(r), dump(r)
+	})
+	must("", kvo, "delete", "dnsrecord", "api", "-n", "e2e")
+	must("", kvo, "delete", "dnsrecord", "shop-verify", "-n", "e2e")
+	must("", kvo, "delete", "dnsrecord", "www", "-n", "e2e")
+	eventually("every record of the namespace gone, owner marks too", 5*time.Minute, func() (bool, string) {
+		r := records()
+		for k := range r {
+			if strings.Contains(k, "shop") || strings.Contains(k, "www") || strings.Contains(k, "api") {
+				return false, dump(r)
+			}
+		}
+		return true, dump(r)
+	})
+	t.Log("DNSRecords: an Ingress's A, a hand-written TXT beside it, a CNAME, and a record at a service's NodeBalancer (A and AAAA), each deleted with its object")
 }
