@@ -3,6 +3,7 @@ package linode
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"sort"
 	"strings"
 	"testing"
@@ -68,6 +69,10 @@ func TestNodeBalancerPerService(t *testing.T) {
 	for _, st := range []klbi.LoadBalancerStatus{a, b} {
 		if !strings.HasPrefix(st.Address, "172.233.0.") || !strings.HasPrefix(st.AddressIPv6, "2600:3c04:1::ace9:") {
 			t.Errorf("status %+v: want the NodeBalancer's IPv4 and IPv6", st)
+		}
+		// The API writes the IPv6 with leading zeros; the status says it the standard way.
+		if a, err := netip.ParseAddr(st.AddressIPv6); err != nil || a.String() != st.AddressIPv6 {
+			t.Errorf("status IPv6 %q: want the standard form", st.AddressIPv6)
 		}
 	}
 	if got := configsOf(f, NodeBalancerLabel(web.ID)); fmt.Sprint(got) != "[443→192.168.140.7:30000]" {
