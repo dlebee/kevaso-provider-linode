@@ -385,7 +385,13 @@ func (p *Provider) ensureOn(ctx context.Context, lb klbi.LoadBalancer, k knobs) 
 	}
 	st := klbi.LoadBalancerStatus{Address: *nb.IPv4, SourceRanges: []string{NodeBalancerSources}}
 	if nb.IPv6 != nil {
-		st.AddressIPv6 = *nb.IPv6 // a NodeBalancer answers on IPv6 too, to backends on private IPv4 (E053)
+		// A NodeBalancer answers on IPv6 too, to backends on private IPv4 (E053). Linode writes it
+		// with leading zeros (…:ac69:0961); the status says it the standard way (…:ac69:961), as
+		// a DNS record of it and everything that compares addresses as text do.
+		st.AddressIPv6 = *nb.IPv6
+		if a, err := netip.ParseAddr(*nb.IPv6); err == nil {
+			st.AddressIPv6 = a.String()
+		}
 	}
 	return st, nil
 }
