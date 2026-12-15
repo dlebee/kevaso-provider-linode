@@ -128,6 +128,11 @@ func (p *Provider) EnsureVolume(ctx context.Context, v ksi.Volume) (ksi.VolumeSt
 	if v.Class != ClassBlock {
 		return ksi.VolumeStatus{}, fmt.Errorf("storage class %s: %w", v.Class, driver.ErrUnsupported)
 	}
+	// The driver takes no parameters (the token is the Provider's): a StorageClass that gives it
+	// some is a mistake, refused rather than ignored.
+	if err := ksi.Params(v.Parameters, &struct{}{}); err != nil {
+		return ksi.VolumeStatus{}, fmt.Errorf("%s takes no parameters: %w", ClassBlock, err)
+	}
 	if v.Region == "" {
 		return ksi.VolumeStatus{}, fmt.Errorf("volume %s: no region", v.Name)
 	}
